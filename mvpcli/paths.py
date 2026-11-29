@@ -16,11 +16,31 @@ ROOT = BIN.parent
 
 PROJECT_DIR = BIN / "Project"
 LOG_DIR = BIN / "log"
-TOOLKIT = BIN / "AgentToolkit"
 PYLIB = BIN / "pyLib"
 QAPP_TEST = BIN / "QAppScriptTest"
+
+# 内置工具：优先用 VisionCLI 自带副本（tools/ 下），缺失时回落到 bin_win64 下的原始目录
+TOOLS_DIR = CLI_DIR / "tools"
+TOOLKIT = (TOOLS_DIR / "agenttoolkit") if (TOOLS_DIR / "agenttoolkit").is_dir() \
+    else (BIN / "AgentToolkit")
+UITEMPLATE = (TOOLS_DIR / "uitemplate") if (TOOLS_DIR / "uitemplate").is_dir() \
+    else (BIN / "UITemplate")
+
+# 任务记录统一放在 VisionCLI/.jobs 下（gate=提权网关，sessions=模拟器会话，acp=训练作业）
+JOBS_DIR = CLI_DIR / ".jobs"
+GATE_DIR = JOBS_DIR / "gate"
+SESSIONS_DIR = JOBS_DIR / "sessions"
+ACP_JOBS_DIR = JOBS_DIR / "acp"
 PCP_EDITOR_DIR = ROOT / "PCPlatform"
 VIRPCP_DIR = ROOT / "VirPCP"
+
+# ACP 训练平台（独立安装，可通过环境变量 MVPCLI_ACP_DIR 覆盖）
+import os as _os
+
+ACP_DIR = Path(_os.environ.get("MVPCLI_ACP_DIR") or r"D:\ACP\ACP2.5.v524")
+ACP_EXE = ACP_DIR / "ACP_Console.exe"
+ACP_YAML = ACP_DIR / "ACP_Console.yaml"
+ACP_PRJ_DIR = ACP_DIR / "Project"
 
 # 所有备份统一落在此处，避免污染运行目录
 BACKUP_DIR = CLI_DIR / ".backups"
@@ -129,9 +149,9 @@ def project_file(name: str) -> Path:
 
 
 def add_toolkit_path() -> None:
-    """把 AgentToolkit 加入 sys.path，以便复用 mvp_project_lib / project_guard。"""
+    """把内置的 AgentToolkit 目录加入 sys.path（TOOLKIT 已自动指向 VisionCLI/tools/agenttoolkit）。"""
     import sys
 
-    tk = str(TOOLKIT)
-    if tk not in sys.path:
-        sys.path.insert(0, tk)
+    p = str(TOOLKIT)
+    if TOOLKIT.is_dir() and p not in sys.path:
+        sys.path.insert(0, p)

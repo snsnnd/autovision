@@ -12,8 +12,9 @@ import re
 import shutil
 from datetime import datetime
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
-from . import paths, procs
+from . import fsutil, paths, procs
 
 # cfg 中最常被封装的开关（只读展示时给出语义说明）
 TAG_HELP = {
@@ -99,13 +100,26 @@ def get_tag(text: str, tag: str) -> str | None:
 
 
 def set_tag(text: str, tag: str, value: str) -> str:
-    """先尝试 <tag>值</tag>，失败则改写自闭合标签的第一个属性值。"""
-    pat = r"(<%s(?:\s[^>]*)?>\s*)(?:<Val>.*?</Val>|<Val\s*/>)?(.*?)(\s*</%s>)" % (re.escape(tag), re.escape(tag))
-    new, n = re.subn(pat, lambda m: m.group(1) + value + m.group(3), text, count=1, flags=re.S)
+    """原位更新 XML 文本节点/属性，并对用户值做 XML 转义。"""
+    esc = re.escape(tag)
+    text_value = xml_escape(str(value))
+    attr_value = xml_escape(str(value), {"\"": "&quot;", "'": "&apos;"})
+    open_ = r"(<%s\b(?:\s[^>]*)?(?<!/)>\s*)" % esc
+    # 1) <tag ...><Val>值</Val>其余</tag>：只改 Val，保留包装与其余元数据
+    new, n = re.subn(open_ + r"(?:<Val>.*?</Val>|<Val\s*/>)",
+                     lambda m: m.group(1) + "<Val>" + text_value + "</Val>",
+                     text, count=1, flags=re.S)
     if n == 1:
         return new
-    pat2 = r"(<%s\b[^>]*?\b\w+=\")([^\"]*)(\"[^>]*/>)" % re.escape(tag)
-    new, n = re.subn(pat2, lambda m: m.group(1) + value + m.group(3), text, count=1, flags=re.S)
+    # 2) <tag>值</tag>
+    new, n = re.subn(open_ + r"(.*?)(\s*</%s>)" % esc,
+                     lambda m: m.group(1) + text_value + m.group(3),
+                     text, count=1, flags=re.S)
+    if n == 1:
+        return new
+    # 3) <tag attr="值"/>
+    pat2 = r"(<%s\b[^>]*?\b\w+=\")([^\"]*)(\"[^>]*/>)" % esc
+    new, n = re.subn(pat2, lambda m: m.group(1) + attr_value + m.group(3), text, count=1, flags=re.S)
     if n != 1:
         raise SystemExit("配置项不存在: <%s>（文件里没有可匹配的节点）" % tag)
     return new
@@ -169,9 +183,14 @@ def set_values(key: str, pairs: list[str], apply: bool = False) -> int:
     cfg = Path(cfg)
     if not cfg.exists():
         raise SystemExit("配置文件不存在: %s" % cfg)
-    _require_closed(key)
 
-    text, enc = read_text(cfg)
+    raw = cfg.read_bytes()
+    enc = detect_encoding(raw)
+    try:
+        text = raw.decode(enc)            # 严格解码：解不了就拒绝写，不能静默替换字节
+    except UnicodeDecodeError:
+        raise SystemExit("配置文件含无法按 %s 解码的字节（%s）。为避免改写后静默损坏，"
+                         "已中止；请先用外部编辑器另存为 UTF-8 再改。" % (enc, cfg))
     pending = []
     for pair in pairs:
         if "=" not in pair:
@@ -191,10 +210,11 @@ def set_values(key: str, pairs: list[str], apply: bool = False) -> int:
         print("\n以上为预览，未写盘。确认无误后加 --apply 执行（会先自动备份）。")
         return 0
 
+    _require_closed(key)      # 只有真正写盘才要求程序已退出（C21）
     bak = backup(cfg)
-    cfg.write_bytes(text.encode(enc))
+    fsutil.write_bytes(cfg, text.encode(enc))
     if read_text(cfg)[0] != text:
-        cfg.write_bytes(Path(bak).read_bytes())
+        fsutil.write_bytes(cfg, Path(bak).read_bytes())
         raise SystemExit("写回校验失败，已从备份还原: %s" % bak)
     print("OK 已写入；备份: %s" % bak)
     print("提示: 修改需重启对应程序才生效。")

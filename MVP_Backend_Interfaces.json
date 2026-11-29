@@ -1,0 +1,4631 @@
+{
+  "schema_version": "2.0",
+  "scope": "All interfaces recoverable from the supplied archive; unknown plugin-private APIs remain explicitly unknown.",
+  "analysis_date": "2026-11-27",
+  "runtime_execution_verified": false,
+  "text_encoding": "GBK at production MVP char* boundaries; Unicode at Qt boundaries",
+  "native_abi": "Windows x64 / MSVC C++; C++-decorated exports unless stated otherwise",
+  "primary_native_sdk": [
+    {
+      "name": "MVP_GetLocalFlag",
+      "declaration": "bool MVP_GetLocalFlag();",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 18
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetLocalFlag@@YA_NXZ",
+          "ordinal": 559,
+          "rva": 742624,
+          "demangled": "bool __cdecl MVP_GetLocalFlag(void)"
+        }
+      ],
+      "meaning_zh": "查询当前用户是否为本地模式。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 58
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 83
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 317
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 945
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 172
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 99
+        }
+      ]
+    },
+    {
+      "name": "MVP_Initial",
+      "declaration": "bool MVP_Initial(bool bLocal, char *pcServerIP = NULL, bool bParaTruingMode = false);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 20
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_Initial@@YA_N_NPEAD0@Z",
+          "ordinal": 563,
+          "rva": 744000,
+          "demangled": "bool __cdecl MVP_Initial(bool, char *, bool)"
+        }
+      ],
+      "meaning_zh": "初始化访问；bLocal=true 为本地；false 使用 pcServerIP；第三参数为调参模式，默认 false。匹配导出已反修饰确认第三参数为 bool。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 242
+        },
+        {
+          "path": "MVPlatform/MVPlatform.cpp",
+          "line": 194
+        },
+        {
+          "path": "MVPlatform/MVPlatform.cpp",
+          "line": 211
+        }
+      ]
+    },
+    {
+      "name": "MVP_Clear",
+      "declaration": "void MVP_Clear(void);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 21
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_Clear@@YAXXZ",
+          "ordinal": 517,
+          "rva": 743744,
+          "demangled": "void __cdecl MVP_Clear(void)"
+        }
+      ],
+      "meaning_zh": "客户端退出清理；不是“只清空当前工程”的同义词。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 451
+        },
+        {
+          "path": "MVPlatform/MVPlatform.cpp",
+          "line": 378
+        }
+      ]
+    },
+    {
+      "name": "MVP_RegiseterEventCallback",
+      "declaration": "void MVP_RegiseterEventCallback(FUN_ON_REPORT FunOnReport,void *User_Data);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 22
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_RegiseterEventCallback@@YAXP6AXPEAEHPEAX@Z1@Z",
+          "ordinal": 578,
+          "rva": 743312,
+          "demangled": "void __cdecl MVP_RegiseterEventCallback(void (__cdecl *)(unsigned char *, int, void *), void *)"
+        }
+      ],
+      "meaning_zh": "注册原始消息回调 FUN_ON_REPORT；保持函数和 User_Data 的生命期。原拼写 Regiseter 必须保留。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 392
+        }
+      ]
+    },
+    {
+      "name": "MVP_InitialLicence",
+      "declaration": "bool MVP_InitialLicence(char* pcFilePath = NULL, void* pCallBakcFun = NULL);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 23
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_InitialLicence@@YA_NPEADPEAX@Z",
+          "ordinal": 564,
+          "rva": 743360,
+          "demangled": "bool __cdecl MVP_InitialLicence(char *, void *)"
+        }
+      ],
+      "meaning_zh": "初始化授权；默认参数并不能证明有有效授权。QApp 在 Windows 使用 C:\\MVP_LIC\\ 和退出回调。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 249
+        },
+        {
+          "path": "MVPlatform/MVPlatform.cpp",
+          "line": 218
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetComponentTree",
+      "declaration": "MSG_HEAD *MVP_GetComponentTree();",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 25
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetComponentTree@@YAPEAUT_MSG_HEAD@@XZ",
+          "ordinal": 549,
+          "rva": 743280,
+          "demangled": "struct T_MSG_HEAD * __cdecl MVP_GetComponentTree(void)"
+        }
+      ],
+      "meaning_zh": "返回组件树消息：按段扫描工厂、组件、收发槽；类型解释随消息上下文变化。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/SelAttrUi.cpp",
+          "line": 81
+        },
+        {
+          "path": "MVPlatform/ComponentTree.cpp",
+          "line": 119
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetComponentAttrInfo",
+      "declaration": "MSG_HEAD *MVP_GetComponentAttrInfo(char *szComponentName,int iFilter = ATTR_FILTER_ALL);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 26
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetComponentAttrInfo@@YAPEAUT_MSG_HEAD@@PEADH@Z",
+          "ordinal": 545,
+          "rva": 743248,
+          "demangled": "struct T_MSG_HEAD * __cdecl MVP_GetComponentAttrInfo(char *, int)"
+        }
+      ],
+      "meaning_zh": "返回组件属性元数据；iFilter 默认 ATTR_FILTER_ALL=3，可选输入1/输出2。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 638
+        },
+        {
+          "path": "MVP_QApp/SelAttrUi.cpp",
+          "line": 152
+        },
+        {
+          "path": "MVPlatform/PropertyViewBar.cpp",
+          "line": 159
+        },
+        {
+          "path": "MVPlatform/DialogSelAttr.cpp",
+          "line": 89
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetComponentSlotInfo",
+      "declaration": "MSG_HEAD *MVP_GetComponentSlotInfo(char *szComponentName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 27
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetComponentSlotInfo@@YAPEAUT_MSG_HEAD@@PEAD@Z",
+          "ordinal": 547,
+          "rva": 743216,
+          "demangled": "struct T_MSG_HEAD * __cdecl MVP_GetComponentSlotInfo(char *)"
+        }
+      ],
+      "meaning_zh": "返回组件描述和收发槽；槽全名通常为 组件名:槽位名。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVPlatform/ComponentTrace.cpp",
+          "line": 32
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetProcImageResult",
+      "declaration": "PROC_IMAGE_RESULT *MVP_GetProcImageResult(char *szComponentName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 29
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetProcImageResult@@YAPEAUT_PROC_IMAGE_RESULT@@PEAD@Z",
+          "ordinal": 560,
+          "rva": 743184,
+          "demangled": "struct T_PROC_IMAGE_RESULT * __cdecl MVP_GetProcImageResult(char *)"
+        }
+      ],
+      "meaning_zh": "返回图像与几何/文字显示结果；含进程内图像指针，不可原样作为 JSON 或网络数据发送。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/ExprotDll.cpp",
+          "line": 222
+        },
+        {
+          "path": "MVP_QApp/QInspectorView.cpp",
+          "line": 360
+        },
+        {
+          "path": "MVP_QApp/SetImageAttrUi.cpp",
+          "line": 334
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 937
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 94
+        }
+      ]
+    },
+    {
+      "name": "MVP_SetAttributeVal",
+      "declaration": "bool MVP_SetAttributeVal(char *szComName,char *szAttrName,char *AttrVal);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 31
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_SetAttributeVal@@YA_NPEAD00@Z",
+          "ordinal": 584,
+          "rva": 743152,
+          "demangled": "bool __cdecl MVP_SetAttributeVal(char *, char *, char *)"
+        }
+      ],
+      "meaning_zh": "以字符串写属性；也用于命令属性、工程生命周期、运行开关等行为。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/ScriptEnv.cpp",
+          "line": 218
+        },
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 513
+        },
+        {
+          "path": "MVP_QApp/ExprotDll.cpp",
+          "line": 212
+        },
+        {
+          "path": "MVP_QApp/SubPrjManaUi.cpp",
+          "line": 161
+        },
+        {
+          "path": "MVP_QApp/SubPrjManaUi.cpp",
+          "line": 193
+        },
+        {
+          "path": "MVP_QApp/EditStringListUi.cpp",
+          "line": 107
+        },
+        {
+          "path": "MVP_QApp/PolygonTrace.cpp",
+          "line": 67
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 555
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 618
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 1102
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 1105
+        },
+        {
+          "path": "MVP_QApp/MVP_AttrImageWidget.cpp",
+          "line": 235
+        },
+        {
+          "path": "MVP_QApp/MVP_AttrImageWidget.cpp",
+          "line": 246
+        },
+        {
+          "path": "MVP_QApp/MainFrameUi.cpp",
+          "line": 941
+        },
+        {
+          "path": "MVP_QApp/MainFrameUi.cpp",
+          "line": 944
+        },
+        {
+          "path": "MVP_QApp/RectTrace.cpp",
+          "line": 95
+        },
+        {
+          "path": "MVP_QApp/CrossTrace.cpp",
+          "line": 139
+        },
+        {
+          "path": "MVP_QApp/SetImageAttrUi.cpp",
+          "line": 250
+        },
+        {
+          "path": "MVP_QApp/ImageRecordUi.cpp",
+          "line": 240
+        },
+        {
+          "path": "MVP_QApp/ImageRecordUi.cpp",
+          "line": 252
+        },
+        {
+          "path": "MVP_QApp/ImageRecordUi.cpp",
+          "line": 269
+        },
+        {
+          "path": "MVP_QApp/EllipseTrace.cpp",
+          "line": 130
+        },
+        {
+          "path": "MVP_QApp/LineTrace.cpp",
+          "line": 114
+        },
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 369
+        },
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 380
+        },
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 400
+        },
+        {
+          "path": "MVPlatform/PropertyViewBar.cpp",
+          "line": 336
+        },
+        {
+          "path": "MVPlatform/PropertyViewBar.cpp",
+          "line": 344
+        },
+        {
+          "path": "MVPlatform/MVPlatform.cpp",
+          "line": 282
+        },
+        {
+          "path": "MVPlatform/MVPlatform.cpp",
+          "line": 307
+        },
+        {
+          "path": "MVPlatform/MVPlatform.cpp",
+          "line": 311
+        },
+        {
+          "path": "MVPlatform/CustomProp.cpp",
+          "line": 273
+        },
+        {
+          "path": "MVPlatform/ImgRecordDlg.cpp",
+          "line": 243
+        },
+        {
+          "path": "MVPlatform/ImgRecordDlg.cpp",
+          "line": 254
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 512
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 656
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 477
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 492
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 609
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 985
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 992
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 1037
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 1064
+        },
+        {
+          "path": "MVPlatform/DlgStrListEdit.cpp",
+          "line": 101
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 92
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 131
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 383
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 627
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 668
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 670
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 671
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 674
+        },
+        {
+          "path": "MVPlatform/ImgObjTrace.cpp",
+          "line": 36
+        },
+        {
+          "path": "MVPlatform/ImgObjTrace.cpp",
+          "line": 69
+        },
+        {
+          "path": "MVPlatform/ImgObjTrace.cpp",
+          "line": 81
+        },
+        {
+          "path": "MVPlatform/ImgObjTrace.cpp",
+          "line": 114
+        },
+        {
+          "path": "MVPlatform/ImgObjTrace.cpp",
+          "line": 141
+        },
+        {
+          "path": "MVPlatform/ImgObjTrace.cpp",
+          "line": 168
+        },
+        {
+          "path": "MVPlatform/ImgObjTrace.cpp",
+          "line": 180
+        },
+        {
+          "path": "MVPlatform/ImgObjTrace.cpp",
+          "line": 203
+        },
+        {
+          "path": "MVPlatform/ComponentTrace.cpp",
+          "line": 150
+        },
+        {
+          "path": "MVPlatform/ConnectTrace.cpp",
+          "line": 68
+        },
+        {
+          "path": "MVPlatform/MVPlatformDoc.cpp",
+          "line": 119
+        },
+        {
+          "path": "MVPlatform/MVPlatformDoc.cpp",
+          "line": 147
+        },
+        {
+          "path": "MVPlatform/MVPlatformDoc.cpp",
+          "line": 164
+        }
+      ]
+    },
+    {
+      "name": "MVP_SetAttributeLink",
+      "declaration": "bool MVP_SetAttributeLink(char *szComName,char *szAttrName,char *szFullLinkAttrName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 33
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_SetAttributeLink@@YA_NPEAD00@Z",
+          "ordinal": 583,
+          "rva": 743120,
+          "demangled": "bool __cdecl MVP_SetAttributeLink(char *, char *, char *)"
+        }
+      ],
+      "meaning_zh": "设置属性引用，目标通常为 组件.属性；空值/无值如何取消需按实际元数据和版本验证。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 445
+        },
+        {
+          "path": "MVPlatform/CustomProp.cpp",
+          "line": 104
+        }
+      ]
+    },
+    {
+      "name": "MVP_ModifyStrList",
+      "declaration": "bool MVP_ModifyStrList(char *szComName,char *szAttrName,int OpCode,char *Item,int index=-1);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 34
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_ModifyStrList@@YA_NPEAD0H0H@Z",
+          "ordinal": 569,
+          "rva": 743056,
+          "demangled": "bool __cdecl MVP_ModifyStrList(char *, char *, int, char *, int)"
+        }
+      ],
+      "meaning_zh": "字符串列表操作，OpCode 1赋值/2增加/3删除/4修改/5清空；index 默认-1，具体列表的回调语义依组件决定。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 461
+        },
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 547
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 472
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 718
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 732
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 941
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 964
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 386
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 669
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 759
+        },
+        {
+          "path": "MVPlatform/ConnectTrace.cpp",
+          "line": 143
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetAttrInfo",
+      "declaration": "MSG_HEAD *MVP_GetAttrInfo(char *szComponentName,char *szAttrName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 35
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetAttrInfo@@YAPEAUT_MSG_HEAD@@PEAD0@Z",
+          "ordinal": 539,
+          "rva": 743024,
+          "demangled": "struct T_MSG_HEAD * __cdecl MVP_GetAttrInfo(char *, char *)"
+        }
+      ],
+      "meaning_zh": "查询单属性类型、组、说明、当前值、选项和标志；解析 DATA_SEG_HEAD。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 837
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 1117
+        },
+        {
+          "path": "MVP_QApp/MVP_AttrImageWidget.cpp",
+          "line": 136
+        },
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 709
+        },
+        {
+          "path": "MVPlatform/CustomProp.cpp",
+          "line": 108
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 602
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetAttrVal",
+      "declaration": "char *MVP_GetAttrVal(char *szComponentName,char *szAttrName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 36
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetAttrVal@@YAPEADPEAD0@Z",
+          "ordinal": 542,
+          "rva": 742928,
+          "demangled": "char * __cdecl MVP_GetAttrVal(char *, char *)"
+        }
+      ],
+      "meaning_zh": "读取属性的字符串表达；与 RealVal 的差别应针对引用、枚举等在真实版本确认。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/ScriptEnv.cpp",
+          "line": 233
+        },
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 25
+        },
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 28
+        },
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 106
+        },
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 241
+        },
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 249
+        },
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 288
+        },
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 289
+        },
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 469
+        },
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 539
+        },
+        {
+          "path": "MVP_QApp/ExprotDll.cpp",
+          "line": 217
+        },
+        {
+          "path": "MVP_QApp/ExprotDll.cpp",
+          "line": 236
+        },
+        {
+          "path": "MVP_QApp/SubPrjManaUi.cpp",
+          "line": 81
+        },
+        {
+          "path": "MVP_QApp/EditStringListUi.cpp",
+          "line": 64
+        },
+        {
+          "path": "MVP_QApp/QInspectorView.cpp",
+          "line": 294
+        },
+        {
+          "path": "MVP_QApp/QInspectorView.cpp",
+          "line": 301
+        },
+        {
+          "path": "MVP_QApp/QInspectorView.cpp",
+          "line": 315
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 512
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 575
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 835
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 965
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 1057
+        },
+        {
+          "path": "MVP_QApp/RunInfoRecordUi.cpp",
+          "line": 147
+        },
+        {
+          "path": "MVP_QApp/RunInfoRecordUi.cpp",
+          "line": 148
+        },
+        {
+          "path": "MVP_QApp/RunInfoRecordUi.cpp",
+          "line": 151
+        },
+        {
+          "path": "MVP_QApp/RunInfoRecordUi.cpp",
+          "line": 158
+        },
+        {
+          "path": "MVP_QApp/MVP_AttrImageWidget.cpp",
+          "line": 224
+        },
+        {
+          "path": "MVP_QApp/MainFrameUi.cpp",
+          "line": 894
+        },
+        {
+          "path": "MVP_QApp/InspectorView.cpp",
+          "line": 73
+        },
+        {
+          "path": "MVP_QApp/InspectorView.cpp",
+          "line": 89
+        },
+        {
+          "path": "MVP_QApp/InspectorView.cpp",
+          "line": 91
+        },
+        {
+          "path": "MVP_QApp/InspectorView.cpp",
+          "line": 94
+        },
+        {
+          "path": "MVP_QApp/SetImageAttrUi.cpp",
+          "line": 280
+        },
+        {
+          "path": "MVP_QApp/SetImageAttrUi.cpp",
+          "line": 292
+        },
+        {
+          "path": "MVP_QApp/ImageRecordUi.cpp",
+          "line": 92
+        },
+        {
+          "path": "MVP_QApp/ImageRecordUi.cpp",
+          "line": 231
+        },
+        {
+          "path": "MVP_QApp/ImageRecordViewUi.cpp",
+          "line": 87
+        },
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 135
+        },
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 272
+        },
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 275
+        },
+        {
+          "path": "MVP_QApp/SelAttrUi.cpp",
+          "line": 124
+        },
+        {
+          "path": "MVPlatform/SelComponentDlg.cpp",
+          "line": 87
+        },
+        {
+          "path": "MVPlatform/ComponentTree.cpp",
+          "line": 188
+        },
+        {
+          "path": "MVPlatform/MVPlatform.cpp",
+          "line": 277
+        },
+        {
+          "path": "MVPlatform/MVPlatform.cpp",
+          "line": 288
+        },
+        {
+          "path": "MVPlatform/MVPlatform.cpp",
+          "line": 315
+        },
+        {
+          "path": "MVPlatform/CustomProp.cpp",
+          "line": 145
+        },
+        {
+          "path": "MVPlatform/ImgRecordDlg.cpp",
+          "line": 91
+        },
+        {
+          "path": "MVPlatform/ImgRecordDlg.cpp",
+          "line": 234
+        },
+        {
+          "path": "MVPlatform/DlgSelConfigFile.cpp",
+          "line": 64
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 336
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 482
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 638
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 788
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 789
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 883
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 894
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 639
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 910
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 1012
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 1046
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 88
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 101
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 104
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 571
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 609
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 718
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 728
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 865
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 926
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 937
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 963
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 972
+        },
+        {
+          "path": "MVPlatform/MVPlatformDoc.cpp",
+          "line": 91
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetAttrRealVal",
+      "declaration": "char *MVP_GetAttrRealVal(char *szComponentName,char *szAttrName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 37
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetAttrRealVal@@YAPEADPEAD0@Z",
+          "ordinal": 540,
+          "rva": 742832,
+          "demangled": "char * __cdecl MVP_GetAttrRealVal(char *, char *)"
+        }
+      ],
+      "meaning_zh": "读取内核定义的实际值表达；例如 工作状态 的结果被界面按数字转 STATUS_*。不要把 RealVal 当作返回 C 数值。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 178
+        },
+        {
+          "path": "MVP_QApp/SubPrjManaUi.cpp",
+          "line": 135
+        },
+        {
+          "path": "MVP_QApp/SubPrjManaUi.cpp",
+          "line": 229
+        },
+        {
+          "path": "MVP_QApp/MainFrameUi.cpp",
+          "line": 791
+        },
+        {
+          "path": "MVP_QApp/MainFrameUi.cpp",
+          "line": 952
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 123
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 80
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 91
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetAttributeLink",
+      "declaration": "char *MVP_GetAttributeLink(char *szComponentName,char *szAttrName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 38
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetAttributeLink@@YAPEADPEAD0@Z",
+          "ordinal": 543,
+          "rva": 742800,
+          "demangled": "char * __cdecl MVP_GetAttributeLink(char *, char *)"
+        }
+      ],
+      "meaning_zh": "读取属性引用的目标。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 776
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 825
+        },
+        {
+          "path": "MVPlatform/CustomProp.cpp",
+          "line": 91
+        }
+      ]
+    },
+    {
+      "name": "MVP_AddNewComponent",
+      "declaration": "char *MVP_AddNewComponent(char *szFactroyName,char *szNewComName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 39
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_AddNewComponent@@YAPEADPEAD0@Z",
+          "ordinal": 514,
+          "rva": 742736,
+          "demangled": "char * __cdecl MVP_AddNewComponent(char *, char *)"
+        }
+      ],
+      "meaning_zh": "在指定组件工厂创建实例；新名字可为 NULL 以自动分配；返回名称须先复制再执行下一次 MVP 调用。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 453
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 466
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 367
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 646
+        }
+      ]
+    },
+    {
+      "name": "MVP_DelComponent",
+      "declaration": "bool MVP_DelComponent(char *szComponentName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 40
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_DelComponent@@YA_NPEAD@Z",
+          "ordinal": 526,
+          "rva": 742704,
+          "demangled": "bool __cdecl MVP_DelComponent(char *)"
+        }
+      ],
+      "meaning_zh": "删除组件；先处理检测器列表、工程显示列表、槽位和属性依赖；不能假设自动维护全部高层关系。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/InspectorScene.cpp",
+          "line": 551
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 721
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 735
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 757
+        },
+        {
+          "path": "MVPlatform/ConnectTrace.cpp",
+          "line": 148
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetInspectorByImageObj",
+      "declaration": "char *MVP_GetInspectorByImageObj(char *szImageObjName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 41
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetInspectorByImageObj@@YAPEADPEAD@Z",
+          "ordinal": 557,
+          "rva": 742768,
+          "demangled": "char * __cdecl MVP_GetInspectorByImageObj(char *)"
+        }
+      ],
+      "meaning_zh": "由算法对象名查归属检测器。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/SelAttrUi.cpp",
+          "line": 262
+        },
+        {
+          "path": "MVPlatform/DialogSelAttr.cpp",
+          "line": 56
+        }
+      ]
+    },
+    {
+      "name": "MVP_ComponentCommand",
+      "declaration": "char *MVP_ComponentCommand(char *szComName,int CommandID,void *pInData,int InDataSize,int *pOutDataSize = NULL);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 43
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_ComponentCommand@@YAPEADPEADHPEAXHPEAH@Z",
+          "ordinal": 519,
+          "rva": 742864,
+          "demangled": "char * __cdecl MVP_ComponentCommand(char *, int, void *, int, int *)"
+        }
+      ],
+      "meaning_zh": "组件二进制通用命令；使用 pOutDataSize 获取实际返回长度，不可对任意二进制结果调用 strlen。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/ScriptEnv.cpp",
+          "line": 239
+        },
+        {
+          "path": "MVP_QApp/ScriptEnv.cpp",
+          "line": 252
+        },
+        {
+          "path": "MVP_QApp/ScriptEnv.cpp",
+          "line": 263
+        },
+        {
+          "path": "MVP_QApp/ScriptEnv.cpp",
+          "line": 272
+        },
+        {
+          "path": "MVP_QApp/ScriptEnv.cpp",
+          "line": 290
+        },
+        {
+          "path": "MVP_QApp/SubPrjManaUi.cpp",
+          "line": 69
+        },
+        {
+          "path": "MVP_QApp/SubPrjManaUi.cpp",
+          "line": 128
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 203
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 206
+        },
+        {
+          "path": "MVP_QApp/MVP_ComUi.cpp",
+          "line": 214
+        },
+        {
+          "path": "MVP_QApp/MVP_AttrImageWidget.cpp",
+          "line": 110
+        },
+        {
+          "path": "MVP_QApp/MVP_AttrImageWidget.cpp",
+          "line": 118
+        },
+        {
+          "path": "MVP_QApp/MVP_AttrImageWidget.cpp",
+          "line": 236
+        },
+        {
+          "path": "MVP_QApp/MVP_AttrImageWidget.cpp",
+          "line": 268
+        },
+        {
+          "path": "MVP_QApp/SetImageAttrUi.cpp",
+          "line": 231
+        },
+        {
+          "path": "MVP_QApp/SetImageAttrUi.cpp",
+          "line": 302
+        },
+        {
+          "path": "MVP_QApp/SetImageAttrUi.cpp",
+          "line": 364
+        },
+        {
+          "path": "MVP_QApp/SetImageAttrUi.cpp",
+          "line": 525
+        },
+        {
+          "path": "MVP_QApp/SetImageAttrUi.cpp",
+          "line": 548
+        },
+        {
+          "path": "MVP_QApp/ImageRecordUi.cpp",
+          "line": 129
+        },
+        {
+          "path": "MVP_QApp/ImageRecordUi.cpp",
+          "line": 306
+        },
+        {
+          "path": "MVP_QApp/ImageRecordViewUi.cpp",
+          "line": 102
+        },
+        {
+          "path": "MVP_QApp/ImageRecordViewUi.cpp",
+          "line": 160
+        },
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 501
+        },
+        {
+          "path": "MVPlatform/SelComponentDlg.cpp",
+          "line": 101
+        },
+        {
+          "path": "MVPlatform/DialogPCPAttr.cpp",
+          "line": 50
+        },
+        {
+          "path": "MVPlatform/DialogPCPAttr.cpp",
+          "line": 79
+        },
+        {
+          "path": "MVPlatform/CustomProp.cpp",
+          "line": 172
+        },
+        {
+          "path": "MVPlatform/ImgRecordDlg.cpp",
+          "line": 122
+        },
+        {
+          "path": "MVPlatform/DlgSelConfigFile.cpp",
+          "line": 53
+        },
+        {
+          "path": "MVPlatform/DlgSelConfigFile.cpp",
+          "line": 77
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 323
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 621
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 707
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 950
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 104
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 119
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 199
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 206
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 219
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 239
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 261
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 284
+        },
+        {
+          "path": "MVPlatform/ImageAttrDlg.cpp",
+          "line": 288
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 576
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 591
+        },
+        {
+          "path": "MVPlatform/DlgScriptEdit.cpp",
+          "line": 168
+        },
+        {
+          "path": "MVPlatform/DlgScriptEdit.cpp",
+          "line": 228
+        },
+        {
+          "path": "MVPlatform/DlgXmlEdit.cpp",
+          "line": 266
+        },
+        {
+          "path": "MVPlatform/DlgXmlEdit.cpp",
+          "line": 346
+        }
+      ]
+    },
+    {
+      "name": "MVP_QryComponentByLibName",
+      "declaration": "bool MVP_QryComponentByLibName(char *szLibName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 46
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_QryComponentByLibName@@YA_NPEAD@Z",
+          "ordinal": 573,
+          "rva": 742672,
+          "demangled": "bool __cdecl MVP_QryComponentByLibName(char *)"
+        }
+      ],
+      "meaning_zh": "查询指定库是否含有工程正在使用的组件；源码在卸载库前使用。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 957
+        }
+      ]
+    },
+    {
+      "name": "MVP_RegistEvent",
+      "declaration": "HANDLE MVP_RegistEvent(HWND hWnd,DWORD MajorEventID,char *szComponentName);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 49
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_RegistEvent@@YAPEAXPEAUHWND__@@KPEAD@Z",
+          "ordinal": 579,
+          "rva": 742464,
+          "demangled": "void * __cdecl MVP_RegistEvent(struct HWND__*, unsigned long, char *)"
+        }
+      ],
+      "meaning_zh": "窗口消息式事件注册；主事件类型和可选组件名；返回取消注册用的句柄。NULL HWND 的完整语义需实测。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVPlatform/PropertyViewBar.cpp",
+          "line": 95
+        },
+        {
+          "path": "MVPlatform/ComponentTree.cpp",
+          "line": 70
+        },
+        {
+          "path": "MVPlatform/ComponentTree.cpp",
+          "line": 71
+        },
+        {
+          "path": "MVPlatform/ComponentTree.cpp",
+          "line": 73
+        },
+        {
+          "path": "MVPlatform/ComponentTree.cpp",
+          "line": 76
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 257
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 258
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 324
+        },
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 325
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 130
+        }
+      ]
+    },
+    {
+      "name": "MVP_UnRegistEvent",
+      "declaration": "bool MVP_UnRegistEvent(HANDLE hEvent);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 50
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_UnRegistEvent@@YA_NPEAX@Z",
+          "ordinal": 592,
+          "rva": 742336,
+          "demangled": "bool __cdecl MVP_UnRegistEvent(void *)"
+        }
+      ],
+      "meaning_zh": "取消指定事件句柄注册。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVPlatform/PropertyViewBar.cpp",
+          "line": 47
+        },
+        {
+          "path": "MVPlatform/ComponentTree.cpp",
+          "line": 35
+        },
+        {
+          "path": "MVPlatform/ComponentTree.cpp",
+          "line": 38
+        },
+        {
+          "path": "MVPlatform/ComponentTree.cpp",
+          "line": 41
+        },
+        {
+          "path": "MVPlatform/ComponentTree.cpp",
+          "line": 44
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 73
+        },
+        {
+          "path": "MVPlatform/InspectorView.cpp",
+          "line": 74
+        },
+        {
+          "path": "MVPlatform/MVPlatformView.cpp",
+          "line": 63
+        }
+      ]
+    },
+    {
+      "name": "MVP_RegistInfoWnd",
+      "declaration": "void MVP_RegistInfoWnd(HWND hWnd);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 52
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_RegistInfoWnd@@YAXPEAUHWND__@@@Z",
+          "ordinal": 580,
+          "rva": 741776,
+          "demangled": "void __cdecl MVP_RegistInfoWnd(struct HWND__*)"
+        }
+      ],
+      "meaning_zh": "为日志/工作消息登记窗口。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVPlatform/MainFrm.cpp",
+          "line": 321
+        }
+      ]
+    },
+    {
+      "name": "MVP_RegistWorkInfoCallBack",
+      "declaration": "void MVP_RegistWorkInfoCallBack(FUN_ON_WORKINFO FunOnWorkInfo,void *UserData);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 53
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_RegistWorkInfoCallBack@@YAXP6AXHPEADPEAX@Z1@Z",
+          "ordinal": 581,
+          "rva": 741744,
+          "demangled": "void __cdecl MVP_RegistWorkInfoCallBack(void (__cdecl *)(int, char *, void *), void *)"
+        }
+      ],
+      "meaning_zh": "注册工作日志回调 FUN_ON_WORKINFO，原拼写 CallBack 大小写需保持。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": [
+        {
+          "path": "MVP_QApp/main.cpp",
+          "line": 393
+        }
+      ]
+    },
+    {
+      "name": "UI_Printf",
+      "declaration": "void UI_Printf(unsigned int iLevel,const char *fmt, ...);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 54
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?UI_Printf@@YAXIPEBDZZ",
+          "ordinal": 737,
+          "rva": 740992,
+          "demangled": "void __cdecl UI_Printf(unsigned int, char const *, ...)"
+        },
+        {
+          "name": "?UI_Printf@@YAXPEBDZZ",
+          "ordinal": 738,
+          "rva": 740768,
+          "demangled": "void __cdecl UI_Printf(char const *, ...)"
+        }
+      ],
+      "meaning_zh": "工作日志输出，包含两种重载；变参函数不宜直接作为通用语言 FFI 的主要入口。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": []
+    },
+    {
+      "name": "UI_Printf",
+      "declaration": "void UI_Printf(const char *fmt, ...);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 55
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?UI_Printf@@YAXIPEBDZZ",
+          "ordinal": 737,
+          "rva": 740992,
+          "demangled": "void __cdecl UI_Printf(unsigned int, char const *, ...)"
+        },
+        {
+          "name": "?UI_Printf@@YAXPEBDZZ",
+          "ordinal": 738,
+          "rva": 740768,
+          "demangled": "void __cdecl UI_Printf(char const *, ...)"
+        }
+      ],
+      "meaning_zh": "工作日志输出，包含两种重载；变参函数不宜直接作为通用语言 FFI 的主要入口。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": []
+    },
+    {
+      "name": "UI_PrintLines",
+      "declaration": "void UI_PrintLines(unsigned int iLevel,char *MsgLines);",
+      "evidence": {
+        "path": "inc/UI_Interface.h",
+        "line": 56
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?UI_PrintLines@@YAXIPEAD@Z",
+          "ordinal": 736,
+          "rva": 739696,
+          "demangled": "void __cdecl UI_PrintLines(unsigned int, char *)"
+        }
+      ],
+      "meaning_zh": "输出多行工作日志。",
+      "evidence_level": "export_verified",
+      "frontend_occurrences": []
+    }
+  ],
+  "cpp_user_interface": [
+    {
+      "name": "GetUserType",
+      "declaration": "virtual USER_TYPE GetUserType(void) = 0;",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 23
+      },
+      "dispatch": "pure_virtual",
+      "exports": [],
+      "availability": "virtual_interface_declared"
+    },
+    {
+      "name": "DoMVPCommand",
+      "declaration": "virtual MSG_HEAD *DoMVPCommand(MSG_HEAD *pInputMsg) = 0;",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 24
+      },
+      "dispatch": "pure_virtual",
+      "exports": [],
+      "availability": "virtual_interface_declared"
+    },
+    {
+      "name": "RegiseterReportCallback",
+      "declaration": "virtual void RegiseterReportCallback(FUN_ON_REPORT FunOnReport,void *User_Data) = 0;",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 25
+      },
+      "dispatch": "pure_virtual",
+      "exports": [],
+      "availability": "virtual_interface_declared"
+    },
+    {
+      "name": "GetComponentTree",
+      "declaration": "MSG_HEAD *GetComponentTree(void);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 27
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?GetComponentTree@CUI_UserBase@@QEAAPEAUT_MSG_HEAD@@XZ",
+          "ordinal": 416,
+          "rva": 751232,
+          "demangled": "public: struct T_MSG_HEAD * __cdecl CUI_UserBase::GetComponentTree(void)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "GetComponentAttrInfo",
+      "declaration": "MSG_HEAD *GetComponentAttrInfo(char *szComponentName,int iFilter);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 28
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?GetComponentAttrInfo@CUI_UserBase@@QEAAPEAUT_MSG_HEAD@@PEADH@Z",
+          "ordinal": 414,
+          "rva": 751056,
+          "demangled": "public: struct T_MSG_HEAD * __cdecl CUI_UserBase::GetComponentAttrInfo(char *, int)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "SetAttributeVal",
+      "declaration": "bool SetAttributeVal(char *szComName,char *szAttrName,char *AttrVal);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 29
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?SetAttributeVal@CUI_UserBase@@QEAA_NPEAD00@Z",
+          "ordinal": 686,
+          "rva": 750672,
+          "demangled": "public: bool __cdecl CUI_UserBase::SetAttributeVal(char *, char *, char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "SetAttributeLink",
+      "declaration": "bool SetAttributeLink(char *szComName,char *szAttrName,char *szFullLinkAttrName);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 30
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?SetAttributeLink@CUI_UserBase@@QEAA_NPEAD00@Z",
+          "ordinal": 685,
+          "rva": 750320,
+          "demangled": "public: bool __cdecl CUI_UserBase::SetAttributeLink(char *, char *, char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "ModifyStrList",
+      "declaration": "bool ModifyStrList(char *szComName,char *szAttrName,int OpCode,char *Item,int index);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 31
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?ModifyStrList@CUI_UserBase@@QEAA_NPEAD0H0H@Z",
+          "ordinal": 599,
+          "rva": 749968,
+          "demangled": "public: bool __cdecl CUI_UserBase::ModifyStrList(char *, char *, int, char *, int)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "GetAttrInfo",
+      "declaration": "MSG_HEAD *GetAttrInfo(char *szComponentName,char *szAttrName);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 32
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?GetAttrInfo@CUI_UserBase@@QEAAPEAUT_MSG_HEAD@@PEAD0@Z",
+          "ordinal": 396,
+          "rva": 749712,
+          "demangled": "public: struct T_MSG_HEAD * __cdecl CUI_UserBase::GetAttrInfo(char *, char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "GetAttrVal",
+      "declaration": "char *GetAttrVal(char *szComponentName,char *szAttrName);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 33
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?GetAttrVal@CUI_UserBase@@QEAAPEADPEAD0@Z",
+          "ordinal": 398,
+          "rva": 749440,
+          "demangled": "public: char * __cdecl CUI_UserBase::GetAttrVal(char *, char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "GetAttrRealVal",
+      "declaration": "char *GetAttrRealVal(char *szComponentName,char *szAttrName);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 34
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?GetAttrRealVal@CUI_UserBase@@QEAAPEADPEAD0@Z",
+          "ordinal": 397,
+          "rva": 749168,
+          "demangled": "public: char * __cdecl CUI_UserBase::GetAttrRealVal(char *, char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "GetInspectorByImageObj",
+      "declaration": "char *GetInspectorByImageObj(char *szImageObjName);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 35
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?GetInspectorByImageObj@CUI_UserBase@@QEAAPEADPEAD@Z",
+          "ordinal": 443,
+          "rva": 748960,
+          "demangled": "public: char * __cdecl CUI_UserBase::GetInspectorByImageObj(char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "GetAttributeLink",
+      "declaration": "char *GetAttributeLink(char *szComponentName,char *szAttrName);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 36
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?GetAttributeLink@CUI_UserBase@@QEAAPEADPEAD0@Z",
+          "ordinal": 401,
+          "rva": 748688,
+          "demangled": "public: char * __cdecl CUI_UserBase::GetAttributeLink(char *, char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "AddNewComponent",
+      "declaration": "char *AddNewComponent(char *szFactroyName,char *szNewComName);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 37
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?AddNewComponent@CUI_UserBase@@QEAAPEADPEAD0@Z",
+          "ordinal": 286,
+          "rva": 748384,
+          "demangled": "public: char * __cdecl CUI_UserBase::AddNewComponent(char *, char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "DelComponent",
+      "declaration": "bool DelComponent(char *szComponentName);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 38
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?DelComponent@CUI_UserBase@@QEAA_NPEAD@Z",
+          "ordinal": 351,
+          "rva": 748176,
+          "demangled": "public: bool __cdecl CUI_UserBase::DelComponent(char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "GetComponentSlotInfo",
+      "declaration": "MSG_HEAD *GetComponentSlotInfo(char *szComponentName);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 39
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?GetComponentSlotInfo@CUI_UserBase@@QEAAPEAUT_MSG_HEAD@@PEAD@Z",
+          "ordinal": 415,
+          "rva": 748016,
+          "demangled": "public: struct T_MSG_HEAD * __cdecl CUI_UserBase::GetComponentSlotInfo(char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "MVP_QryComponentByLibName",
+      "declaration": "bool MVP_QryComponentByLibName(char *szLibName);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 40
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?MVP_QryComponentByLibName@CUI_UserBase@@QEAA_NPEAD@Z",
+          "ordinal": 574,
+          "rva": 747824,
+          "demangled": "public: bool __cdecl CUI_UserBase::MVP_QryComponentByLibName(char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "ComponentCommand",
+      "declaration": "char *ComponentCommand(char *szComName,int CommandID,void *pInData,int InDataSize,int *pOutDataSize);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 41
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?ComponentCommand@CUI_UserBase@@QEAAPEADPEADHPEAXHPEAH@Z",
+          "ordinal": 325,
+          "rva": 747568,
+          "demangled": "public: char * __cdecl CUI_UserBase::ComponentCommand(char *, int, void *, int, int *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "GetProcImageResult",
+      "declaration": "PROC_IMAGE_RESULT *GetProcImageResult(char *szComponentName);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 42
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?GetProcImageResult@CUI_UserBase@@QEAAPEAUT_PROC_IMAGE_RESULT@@PEAD@Z",
+          "ordinal": 458,
+          "rva": 747360,
+          "demangled": "public: struct T_PROC_IMAGE_RESULT * __cdecl CUI_UserBase::GetProcImageResult(char *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "CreateUser",
+      "declaration": "static CUI_UserBase *CreateUser(USER_TYPE UserType,const char *szAddr);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 44
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?CreateUser@CUI_UserBase@@SAPEAV1@W4USER_TYPE@@PEBD@Z",
+          "ordinal": 339,
+          "rva": 746784,
+          "demangled": "public: static class CUI_UserBase * __cdecl CUI_UserBase::CreateUser(enum USER_TYPE, char const *)"
+        }
+      ],
+      "availability": "export_verified"
+    },
+    {
+      "name": "CloseUser",
+      "declaration": "static void CloseUser(CUI_UserBase *pUser);",
+      "source": {
+        "path": "inc/UI_UserBase.h",
+        "line": 45
+      },
+      "dispatch": "exported_cpp_method",
+      "exports": [
+        {
+          "name": "?CloseUser@CUI_UserBase@@SAXPEAV1@@Z",
+          "ordinal": 323,
+          "rva": 746752,
+          "demangled": "public: static void __cdecl CUI_UserBase::CloseUser(class CUI_UserBase *)"
+        }
+      ],
+      "availability": "export_verified"
+    }
+  ],
+  "common_helpers": [
+    {
+      "name": "MVP_ConfigCmd",
+      "declaration": "void MVP_ConfigCmd(const char *szCmd, const char *szPara);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 400
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_ConfigCmd@@YAXPEBD0@Z",
+          "ordinal": 520,
+          "rva": 614160,
+          "demangled": "void __cdecl MVP_ConfigCmd(char const *, char const *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetCurrentTimeStr",
+      "declaration": "char* MVP_GetCurrentTimeStr(void);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 403
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetCurrentTimeStr@@YAPEADXZ",
+          "ordinal": 550,
+          "rva": 614032,
+          "demangled": "char * __cdecl MVP_GetCurrentTimeStr(void)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_DelStringSpace",
+      "declaration": "int MVP_DelStringSpace(char* DestBuffer, int iBufferSize, const char* SrcStr);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 404
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_DelStringSpace@@YAHPEADHPEBD@Z",
+          "ordinal": 528,
+          "rva": 616816,
+          "demangled": "int __cdecl MVP_DelStringSpace(char *, int, char const *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetBytesPerPixel",
+      "declaration": "int MVP_GetBytesPerPixel(int iPixelFormat);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 405
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetBytesPerPixel@@YAHH@Z",
+          "ordinal": 544,
+          "rva": 613984,
+          "demangled": "int __cdecl MVP_GetBytesPerPixel(int)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetComponentIDFromName",
+      "declaration": "int MVP_GetComponentIDFromName(char* szComName);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 406
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetComponentIDFromName@@YAHPEAD@Z",
+          "ordinal": 546,
+          "rva": 616896,
+          "demangled": "int __cdecl MVP_GetComponentIDFromName(char *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetComponentStrFromName",
+      "declaration": "bool MVP_GetComponentStrFromName(char* szComName, char* DestStr);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 407
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetComponentStrFromName@@YA_NPEAD0@Z",
+          "ordinal": 548,
+          "rva": 613904,
+          "demangled": "bool __cdecl MVP_GetComponentStrFromName(char *, char *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_SplitAttrName",
+      "declaration": "bool MVP_SplitAttrName(char* szAttrName, char* ParentAttrName, char* SubAttrName);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 408
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_SplitAttrName@@YA_NPEAD00@Z",
+          "ordinal": 588,
+          "rva": 613760,
+          "demangled": "bool __cdecl MVP_SplitAttrName(char *, char *, char *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_StringSplit",
+      "declaration": "vector<string> MVP_StringSplit(const string& s, char delimiter);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 409
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_StringSplit@@YA?AV?$vector@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@V?$allocator@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@2@@std@@AEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@0@Z",
+          "ordinal": 590,
+          "rva": 613104,
+          "demangled": "class std::vector<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>, class std::allocator<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>>> __cdecl MVP_StringSplit(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> const &, class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> const &)"
+        },
+        {
+          "name": "?MVP_StringSplit@@YA?AV?$vector@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@V?$allocator@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@2@@std@@AEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@D@Z",
+          "ordinal": 591,
+          "rva": 614640,
+          "demangled": "class std::vector<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>, class std::allocator<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>>> __cdecl MVP_StringSplit(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> const &, char)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_StringSplit",
+      "declaration": "vector<string> MVP_StringSplit(const string& str, const string& delimiters);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 410
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_StringSplit@@YA?AV?$vector@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@V?$allocator@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@2@@std@@AEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@0@Z",
+          "ordinal": 590,
+          "rva": 613104,
+          "demangled": "class std::vector<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>, class std::allocator<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>>> __cdecl MVP_StringSplit(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> const &, class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> const &)"
+        },
+        {
+          "name": "?MVP_StringSplit@@YA?AV?$vector@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@V?$allocator@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@2@@std@@AEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@D@Z",
+          "ordinal": 591,
+          "rva": 614640,
+          "demangled": "class std::vector<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>, class std::allocator<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>>> __cdecl MVP_StringSplit(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> const &, char)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_HexStrToBytes",
+      "declaration": "int MVP_HexStrToBytes(BYTE* pBuff, int BuffSize, const char* szHex);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 411
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_HexStrToBytes@@YAHPEAEHPEBD@Z",
+          "ordinal": 562,
+          "rva": 616464,
+          "demangled": "int __cdecl MVP_HexStrToBytes(unsigned char *, int, char const *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetAppDirectory",
+      "declaration": "void MVP_GetAppDirectory(char* szAppDir);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 413
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetAppDirectory@@YAXAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z",
+          "ordinal": 537,
+          "rva": 614448,
+          "demangled": "void __cdecl MVP_GetAppDirectory(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &)"
+        },
+        {
+          "name": "?MVP_GetAppDirectory@@YAXPEAD@Z",
+          "ordinal": 538,
+          "rva": 616704,
+          "demangled": "void __cdecl MVP_GetAppDirectory(char *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetAppDirectory",
+      "declaration": "void MVP_GetAppDirectory(string& strAppDir);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 414
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetAppDirectory@@YAXAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z",
+          "ordinal": 537,
+          "rva": 614448,
+          "demangled": "void __cdecl MVP_GetAppDirectory(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &)"
+        },
+        {
+          "name": "?MVP_GetAppDirectory@@YAXPEAD@Z",
+          "ordinal": 538,
+          "rva": 616704,
+          "demangled": "void __cdecl MVP_GetAppDirectory(char *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_ReadBmpFile",
+      "declaration": "bool MVP_ReadBmpFile(char* FilePath, ATTR_IMAGE_DATA* pImageData, int BufferSize);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 416
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_ReadBmpFile@@YA_NPEADPEAUT_ATTR_IMAGE_DATA@@H@Z",
+          "ordinal": 575,
+          "rva": 611440,
+          "demangled": "bool __cdecl MVP_ReadBmpFile(char *, struct T_ATTR_IMAGE_DATA *, int)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_ReadFileLastLine",
+      "declaration": "bool MVP_ReadFileLastLine(char* FilePath, string& Lastline, string& OtherPart);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 417
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_ReadFileLastLine@@YA_NPEADAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@1@Z",
+          "ordinal": 576,
+          "rva": 612080,
+          "demangled": "bool __cdecl MVP_ReadFileLastLine(char *, class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &, class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetFileSize",
+      "declaration": "int MVP_GetFileSize(const char* FilePath);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 418
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetFileSize@@YAHPEBD@Z",
+          "ordinal": 556,
+          "rva": 616080,
+          "demangled": "int __cdecl MVP_GetFileSize(char const *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_FileEncrypt",
+      "declaration": "bool MVP_FileEncrypt(const char* SrcFilePath, const char* DestFilePath);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 419
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_FileEncrypt@@YA_NPEBD0@Z",
+          "ordinal": 535,
+          "rva": 611216,
+          "demangled": "bool __cdecl MVP_FileEncrypt(char const *, char const *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_FileDecrypt",
+      "declaration": "bool MVP_FileDecrypt(const char* SrcFilePath, const char* DestFilePath);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 420
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_FileDecrypt@@YA_NPEBD0@Z",
+          "ordinal": 534,
+          "rva": 610848,
+          "demangled": "bool __cdecl MVP_FileDecrypt(char const *, char const *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_VerifyEncryptCode",
+      "declaration": "bool MVP_VerifyEncryptCode(const char* szPlainCode, const char* szEncryptCode);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 422
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_VerifyEncryptCode@@YA_NPEBD0@Z",
+          "ordinal": 594,
+          "rva": 609328,
+          "demangled": "bool __cdecl MVP_VerifyEncryptCode(char const *, char const *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetAttrTypeStr",
+      "declaration": "void MVP_GetAttrTypeStr(int AttrType, string& TypeStr);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 423
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetAttrTypeStr@@YAXHAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z",
+          "ordinal": 541,
+          "rva": 608176,
+          "demangled": "void __cdecl MVP_GetAttrTypeStr(int, class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_GetLicCodeFromFile",
+      "declaration": "bool MVP_GetLicCodeFromFile(char* SnCode, char* LicCode);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 424
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_GetLicCodeFromFile@@YA_NPEAD0@Z",
+          "ordinal": 558,
+          "rva": 608784,
+          "demangled": "bool __cdecl MVP_GetLicCodeFromFile(char *, char *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_Base64Encode",
+      "declaration": "unsigned int MVP_Base64Encode(const unsigned char* in, unsigned int inlen, char* out);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 433
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_Base64Encode@@YAIPEBEIPEAD@Z",
+          "ordinal": 516,
+          "rva": 616176,
+          "demangled": "unsigned int __cdecl MVP_Base64Encode(unsigned char const *, unsigned int, char *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_Base64Decode",
+      "declaration": "unsigned int MVP_Base64Decode(const char* in, unsigned int inlen, unsigned char* out);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 436
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_Base64Decode@@YAIPEBDIPEAE@Z",
+          "ordinal": 515,
+          "rva": 607968,
+          "demangled": "unsigned int __cdecl MVP_Base64Decode(char const *, unsigned int, unsigned char *)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_SortResult",
+      "declaration": "bool MVP_SortResult(int sortType, vector<ProcResult>& vecResult, double deltaTh =32);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 452
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_SortResult@@YA_NHAEAV?$vector@UT_ProcResult@@V?$allocator@UT_ProcResult@@@std@@@std@@N@Z",
+          "ordinal": 587,
+          "rva": 607728,
+          "demangled": "bool __cdecl MVP_SortResult(int, class std::vector<struct T_ProcResult, class std::allocator<struct T_ProcResult>> &, double)"
+        }
+      ]
+    },
+    {
+      "name": "MVP_UnzipFile",
+      "declaration": "void MVP_UnzipFile(string zipFilePath, string dstDir);",
+      "evidence": {
+        "path": "inc/MVP_Common.h",
+        "line": 454
+      },
+      "dll": "MVP_BaseLib.dll",
+      "export_matches": [
+        {
+          "name": "?MVP_UnzipFile@@YAXV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@0@Z",
+          "ordinal": 593,
+          "rva": 615216,
+          "demangled": "void __cdecl MVP_UnzipFile(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>, class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>)"
+        }
+      ]
+    }
+  ],
+  "platform_helpers": [
+    {
+      "name": "strcpy_s",
+      "declaration": "bool strcpy_s(char* strDestination, int numberOfElements, const char* strSource);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 190
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "strncpy_s",
+      "declaration": "bool strncpy_s(char* strDestination, int numberOfElements, const char* strSource,int max_count);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 191
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "strcat_s",
+      "declaration": "bool strcat_s(char* strDestination, int numberOfElements, const char* strSource);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 192
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "_itoa_s",
+      "declaration": "bool _itoa_s(int num, char* str, size_t strlen, int radix);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 193
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "memcpy_s",
+      "declaration": "bool memcpy_s(void* dest, size_t numberOfElements, const void* src, size_t count);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 194
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "ZeroMemory",
+      "declaration": "void ZeroMemory(void* dest, size_t count);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 195
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "GetTickCount_us",
+      "declaration": "LONGLONG GetTickCount_us(void);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 196
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "Sleep",
+      "declaration": "void Sleep(DWORD dwMilliseconds);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 197
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "Lnx_GetAbsTime",
+      "declaration": "void Lnx_GetAbsTime(struct timespec* pts, DWORD dwMilliseconds);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 198
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "strlwr",
+      "declaration": "char* strlwr(char* s);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 200
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "DeleteFile",
+      "declaration": "bool DeleteFile(const char* filepath);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 201
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "CopyFile",
+      "declaration": "bool CopyFile(const char* sourceFileNameWithPath, const char* targetFileNameWithPath, bool bFailIfExists);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 202
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "LoadLibrary",
+      "declaration": "HMODULE LoadLibrary(const char *szPath);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 204
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_CopyDirctory",
+      "declaration": "bool MVP_CopyDirctory(string& destDir, string& srcDir);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 302
+      },
+      "exports": [
+        {
+          "name": "?MVP_CopyDirctory@@YA_NAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@0@Z",
+          "ordinal": 523,
+          "rva": 687904,
+          "demangled": "bool __cdecl MVP_CopyDirctory(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &, class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_DelDirctory",
+      "declaration": "bool MVP_DelDirctory(string& destDir);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 303
+      },
+      "exports": [
+        {
+          "name": "?MVP_DelDirctory@@YA_NAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z",
+          "ordinal": 527,
+          "rva": 690976,
+          "demangled": "bool __cdecl MVP_DelDirctory(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_Recycle",
+      "declaration": "bool MVP_Recycle(const char* szPath, bool bDelete=false);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 304
+      },
+      "exports": [
+        {
+          "name": "?MVP_Recycle@@YA_NPEBD_N@Z",
+          "ordinal": 577,
+          "rva": 693584,
+          "demangled": "bool __cdecl MVP_Recycle(char const *, bool)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_GetFileListInDir",
+      "declaration": "bool MVP_GetFileListInDir(string& strFilter, string& szFileList);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 305
+      },
+      "exports": [
+        {
+          "name": "?MVP_GetFileListInDir@@YA_NAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@0@Z",
+          "ordinal": 554,
+          "rva": 689856,
+          "demangled": "bool __cdecl MVP_GetFileListInDir(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &, class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &)"
+        },
+        {
+          "name": "?MVP_GetFileListInDir@@YA_NAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AEAV?$vector@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@V?$allocator@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@2@@2@@Z",
+          "ordinal": 555,
+          "rva": 693200,
+          "demangled": "bool __cdecl MVP_GetFileListInDir(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &, class std::vector<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>, class std::allocator<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>>> &)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_GetFileListInDir",
+      "declaration": "bool MVP_GetFileListInDir(string& strFilter, vector<string>& vFileList);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 306
+      },
+      "exports": [
+        {
+          "name": "?MVP_GetFileListInDir@@YA_NAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@0@Z",
+          "ordinal": 554,
+          "rva": 689856,
+          "demangled": "bool __cdecl MVP_GetFileListInDir(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &, class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &)"
+        },
+        {
+          "name": "?MVP_GetFileListInDir@@YA_NAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AEAV?$vector@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@V?$allocator@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@2@@2@@Z",
+          "ordinal": 555,
+          "rva": 693200,
+          "demangled": "bool __cdecl MVP_GetFileListInDir(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &, class std::vector<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>, class std::allocator<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>>> &)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_GetDirListInDir",
+      "declaration": "bool MVP_GetDirListInDir(string& strPath, vector<string>& vDirList);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 307
+      },
+      "exports": [
+        {
+          "name": "?MVP_GetDirListInDir@@YA_NAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AEAV?$vector@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@V?$allocator@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@2@@2@@Z",
+          "ordinal": 551,
+          "rva": 693840,
+          "demangled": "bool __cdecl MVP_GetDirListInDir(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &, class std::vector<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>, class std::allocator<class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>>> &)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_GetExeFilePath",
+      "declaration": "bool MVP_GetExeFilePath(char* FilePath, unsigned int nSize);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 308
+      },
+      "exports": [
+        {
+          "name": "?MVP_GetExeFilePath@@YA_NPEADI@Z",
+          "ordinal": 553,
+          "rva": 689776,
+          "demangled": "bool __cdecl MVP_GetExeFilePath(char *, unsigned int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_MakeDirectoryExists",
+      "declaration": "bool MVP_MakeDirectoryExists(const char* szDir);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 309
+      },
+      "exports": [
+        {
+          "name": "?MVP_MakeDirectoryExists@@YA_NPEBD@Z",
+          "ordinal": 568,
+          "rva": 693024,
+          "demangled": "bool __cdecl MVP_MakeDirectoryExists(char const *)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_GetDiskFreeSpace",
+      "declaration": "int MVP_GetDiskFreeSpace(char* szPath);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 310
+      },
+      "exports": [
+        {
+          "name": "?MVP_GetDiskFreeSpace@@YAHPEAD@Z",
+          "ordinal": 552,
+          "rva": 689584,
+          "demangled": "int __cdecl MVP_GetDiskFreeSpace(char *)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "SafeFNMatch",
+      "declaration": "bool SafeFNMatch(const char* pattern, size_t patt_len, const char* str, size_t str_len);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 311
+      },
+      "exports": [],
+      "availability": "header_declared_only",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_IsAdminPrivilege",
+      "declaration": "bool MVP_IsAdminPrivilege(void);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 312
+      },
+      "exports": [
+        {
+          "name": "?MVP_IsAdminPrivilege@@YA_NXZ",
+          "ordinal": 565,
+          "rva": 686080,
+          "demangled": "bool __cdecl MVP_IsAdminPrivilege(void)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_IsUniqueInstance",
+      "declaration": "bool MVP_IsUniqueInstance(void);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 313
+      },
+      "exports": [
+        {
+          "name": "?MVP_IsUniqueInstance@@YA_NXZ",
+          "ordinal": 566,
+          "rva": 686448,
+          "demangled": "bool __cdecl MVP_IsUniqueInstance(void)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "GetTickCount_ms",
+      "declaration": "DWORD GetTickCount_ms(void);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 316
+      },
+      "exports": [
+        {
+          "name": "?GetTickCount_ms@@YAKXZ",
+          "ordinal": 479,
+          "rva": 692944,
+          "demangled": "unsigned long __cdecl GetTickCount_ms(void)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_ConvertANSIToUTF8",
+      "declaration": "bool MVP_ConvertANSIToUTF8(char* szANSI, char* szUTF8, int bufflen);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 317
+      },
+      "exports": [
+        {
+          "name": "?MVP_ConvertANSIToUTF8@@YA_NPEAD0H@Z",
+          "ordinal": 521,
+          "rva": 687264,
+          "demangled": "bool __cdecl MVP_ConvertANSIToUTF8(char *, char *, int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_ConvertUTF8ToANSI",
+      "declaration": "bool MVP_ConvertUTF8ToANSI(char* szUTF8, char* szANSI, int bufflen);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 318
+      },
+      "exports": [
+        {
+          "name": "?MVP_ConvertUTF8ToANSI@@YA_NPEAD0H@Z",
+          "ordinal": 522,
+          "rva": 687584,
+          "demangled": "bool __cdecl MVP_ConvertUTF8ToANSI(char *, char *, int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_LibToFileName",
+      "declaration": "char* MVP_LibToFileName(const char* szLibName);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 320
+      },
+      "exports": [
+        {
+          "name": "?MVP_LibToFileName@@YAPEADPEBD@Z",
+          "ordinal": 567,
+          "rva": 690896,
+          "demangled": "char * __cdecl MVP_LibToFileName(char const *)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_FileToLibName",
+      "declaration": "char* MVP_FileToLibName(const char* szFileName);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 321
+      },
+      "exports": [
+        {
+          "name": "?MVP_FileToLibName@@YAPEADPEBD@Z",
+          "ordinal": 536,
+          "rva": 686000,
+          "demangled": "char * __cdecl MVP_FileToLibName(char const *)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_GetSysLibDir",
+      "declaration": "void MVP_GetSysLibDir(string& strSysPath);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 322
+      },
+      "exports": [
+        {
+          "name": "?MVP_GetSysLibDir@@YAXAEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z",
+          "ordinal": 561,
+          "rva": 690704,
+          "demangled": "void __cdecl MVP_GetSysLibDir(class std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>> &)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_StartMemPaint",
+      "declaration": "MVP_HANDLE MVP_StartMemPaint(BYTE* pImage, int width, int height, int PenWidth);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 325
+      },
+      "exports": [
+        {
+          "name": "?MVP_StartMemPaint@@YAPEAXPEAEHHH@Z",
+          "ordinal": 589,
+          "rva": 687008,
+          "demangled": "void * __cdecl MVP_StartMemPaint(unsigned char *, int, int, int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_EndMemPaint",
+      "declaration": "bool MVP_EndMemPaint(MVP_HANDLE hMemPaint);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 326
+      },
+      "exports": [
+        {
+          "name": "?MVP_EndMemPaint@@YA_NPEAX@Z",
+          "ordinal": 533,
+          "rva": 686768,
+          "demangled": "bool __cdecl MVP_EndMemPaint(void *)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_DrawTextInMem",
+      "declaration": "bool MVP_DrawTextInMem(MVP_HANDLE hMemPaint, char* pStr, int Ox, int Oy, int Osize = 10);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 327
+      },
+      "exports": [
+        {
+          "name": "?MVP_DrawTextInMem@@YA_NPEAXPEADHHH@Z",
+          "ordinal": 532,
+          "rva": 686528,
+          "demangled": "bool __cdecl MVP_DrawTextInMem(void *, char *, int, int, int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_DrawLineInMem",
+      "declaration": "bool MVP_DrawLineInMem(MVP_HANDLE hMemPaint, int StartX, int StartY, int EndX, int EndY);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 328
+      },
+      "exports": [
+        {
+          "name": "?MVP_DrawLineInMem@@YA_NPEAXHHHH@Z",
+          "ordinal": 530,
+          "rva": 692800,
+          "demangled": "bool __cdecl MVP_DrawLineInMem(void *, int, int, int, int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_DrawRectInMem",
+      "declaration": "bool MVP_DrawRectInMem(MVP_HANDLE hMemPaint, int left, int top, int right, int bottom);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 329
+      },
+      "exports": [
+        {
+          "name": "?MVP_DrawRectInMem@@YA_NPEAXHHHH@Z",
+          "ordinal": 531,
+          "rva": 692752,
+          "demangled": "bool __cdecl MVP_DrawRectInMem(void *, int, int, int, int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_DrawEllipseInMem",
+      "declaration": "bool MVP_DrawEllipseInMem(MVP_HANDLE hMemPaint, int left, int top, int right, int bottom);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 330
+      },
+      "exports": [
+        {
+          "name": "?MVP_DrawEllipseInMem@@YA_NPEAXHHHH@Z",
+          "ordinal": 529,
+          "rva": 692896,
+          "demangled": "bool __cdecl MVP_DrawEllipseInMem(void *, int, int, int, int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_CreateThread",
+      "declaration": "THREAD_T MVP_CreateThread(THREAD_RET_T(WINAPI* StartRoutine)(void*), void* Arg, bool bHighPriority = false);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 335
+      },
+      "exports": [
+        {
+          "name": "?MVP_CreateThread@@YAPEAXP6AKPEAX@Z0_N@Z",
+          "ordinal": 525,
+          "rva": 694448,
+          "demangled": "void * __cdecl MVP_CreateThread(unsigned long (__cdecl *)(void *), void *, bool)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_SetThreadName",
+      "declaration": "void MVP_SetThreadName(const char* name);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 336
+      },
+      "exports": [
+        {
+          "name": "?MVP_SetThreadName@@YAXPEBD@Z",
+          "ordinal": 586,
+          "rva": 694768,
+          "demangled": "void __cdecl MVP_SetThreadName(char const *)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_WaitThreadEnd",
+      "declaration": "bool MVP_WaitThreadEnd(THREAD_T ThreadID, DWORD dwMilliseconds);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 337
+      },
+      "exports": [
+        {
+          "name": "?MVP_WaitThreadEnd@@YA_NPEAXK@Z",
+          "ordinal": 597,
+          "rva": 694704,
+          "demangled": "bool __cdecl MVP_WaitThreadEnd(void *, unsigned long)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_CreateEvent",
+      "declaration": "HANDLE MVP_CreateEvent(void);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 338
+      },
+      "exports": [
+        {
+          "name": "?MVP_CreateEvent@@YAPEAXXZ",
+          "ordinal": 524,
+          "rva": 694544,
+          "demangled": "void * __cdecl MVP_CreateEvent(void)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_SetEvent",
+      "declaration": "bool MVP_SetEvent(HANDLE& hEvent);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 339
+      },
+      "exports": [
+        {
+          "name": "?MVP_SetEvent@@YA_NAEAPEAX@Z",
+          "ordinal": 585,
+          "rva": 694848,
+          "demangled": "bool __cdecl MVP_SetEvent(void *&)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_ResetEvent",
+      "declaration": "bool MVP_ResetEvent(HANDLE& hEvent);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 340
+      },
+      "exports": [
+        {
+          "name": "?MVP_ResetEvent@@YA_NAEAPEAX@Z",
+          "ordinal": 582,
+          "rva": 692960,
+          "demangled": "bool __cdecl MVP_ResetEvent(void *&)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_CloseEvent",
+      "declaration": "void MVP_CloseEvent(HANDLE& hEvent);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 341
+      },
+      "exports": [
+        {
+          "name": "?MVP_CloseEvent@@YAXAEAPEAX@Z",
+          "ordinal": 518,
+          "rva": 694880,
+          "demangled": "void __cdecl MVP_CloseEvent(void *&)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_WaitForSingleEvent",
+      "declaration": "bool MVP_WaitForSingleEvent(HANDLE& hEvent, DWORD dwMilliseconds);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 342
+      },
+      "exports": [
+        {
+          "name": "?MVP_WaitForSingleEvent@@YA_NAEAPEAXK@Z",
+          "ordinal": 596,
+          "rva": 692992,
+          "demangled": "bool __cdecl MVP_WaitForSingleEvent(void *&, unsigned long)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "MVP_WaitForMultipleEvents",
+      "declaration": "int MVP_WaitForMultipleEvents(CEventArray* pEventArray, DWORD dwMilliseconds);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 343
+      },
+      "exports": [
+        {
+          "name": "?MVP_WaitForMultipleEvents@@YAHPEAVCEventArray@@K@Z",
+          "ordinal": 595,
+          "rva": 694736,
+          "demangled": "int __cdecl MVP_WaitForMultipleEvents(class CEventArray *, unsigned long)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_init",
+      "declaration": "void socket_init();",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 346
+      },
+      "exports": [
+        {
+          "name": "?socket_init@@YAXXZ",
+          "ordinal": 786,
+          "rva": 685920,
+          "demangled": "void __cdecl socket_init(void)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_term",
+      "declaration": "void socket_term();",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 347
+      },
+      "exports": [
+        {
+          "name": "?socket_term@@YAXXZ",
+          "ordinal": 789,
+          "rva": 685904,
+          "demangled": "void __cdecl socket_term(void)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_isValid",
+      "declaration": "bool socket_isValid(int s);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 348
+      },
+      "exports": [
+        {
+          "name": "?socket_isValid@@YA_NH@Z",
+          "ordinal": 787,
+          "rva": 685888,
+          "demangled": "bool __cdecl socket_isValid(int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_create_acceptor",
+      "declaration": "int socket_create_acceptor(unsigned short port, bool reuse = false);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 349
+      },
+      "exports": [
+        {
+          "name": "?socket_create_acceptor@@YAHG_N@Z",
+          "ordinal": 780,
+          "rva": 685600,
+          "demangled": "int __cdecl socket_create_acceptor(unsigned short, bool)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_create_connector",
+      "declaration": "int socket_create_connector();",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 350
+      },
+      "exports": [
+        {
+          "name": "?socket_create_connector@@YAHXZ",
+          "ordinal": 781,
+          "rva": 685520,
+          "demangled": "int __cdecl socket_create_connector(void)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_create_udp",
+      "declaration": "int socket_create_udp();",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 351
+      },
+      "exports": [
+        {
+          "name": "?socket_create_udp@@YAHXZ",
+          "ordinal": 782,
+          "rva": 685488,
+          "demangled": "int __cdecl socket_create_udp(void)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "bind_socket",
+      "declaration": "int bind_socket(int sock, unsigned short port);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 352
+      },
+      "exports": [
+        {
+          "name": "?bind_socket@@YAHHG@Z",
+          "ordinal": 754,
+          "rva": 685360,
+          "demangled": "int __cdecl bind_socket(int, unsigned short)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_connect",
+      "declaration": "int socket_connect(int s, const char* destIP, unsigned short port);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 353
+      },
+      "exports": [
+        {
+          "name": "?socket_connect@@YAHHPEBDG@Z",
+          "ordinal": 779,
+          "rva": 685232,
+          "demangled": "int __cdecl socket_connect(int, char const *, unsigned short)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_accept",
+      "declaration": "int socket_accept(int s);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 354
+      },
+      "exports": [
+        {
+          "name": "?socket_accept@@YAHH@Z",
+          "ordinal": 776,
+          "rva": 685200,
+          "demangled": "int __cdecl socket_accept(int)"
+        },
+        {
+          "name": "?socket_accept@@YAHHPEADPEAG@Z",
+          "ordinal": 777,
+          "rva": 685008,
+          "demangled": "int __cdecl socket_accept(int, char *, unsigned short *)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_accept",
+      "declaration": "int socket_accept(int s, char* srcIP, unsigned short* srcPort);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 355
+      },
+      "exports": [
+        {
+          "name": "?socket_accept@@YAHH@Z",
+          "ordinal": 776,
+          "rva": 685200,
+          "demangled": "int __cdecl socket_accept(int)"
+        },
+        {
+          "name": "?socket_accept@@YAHHPEADPEAG@Z",
+          "ordinal": 777,
+          "rva": 685008,
+          "demangled": "int __cdecl socket_accept(int, char *, unsigned short *)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_errno",
+      "declaration": "int socket_errno();",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 356
+      },
+      "exports": [
+        {
+          "name": "?socket_errno@@YAHXZ",
+          "ordinal": 784,
+          "rva": 684992,
+          "demangled": "int __cdecl socket_errno(void)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_close",
+      "declaration": "void socket_close(int s);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 357
+      },
+      "exports": [
+        {
+          "name": "?socket_close@@YAXH@Z",
+          "ordinal": 778,
+          "rva": 684944,
+          "demangled": "void __cdecl socket_close(int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_disconnected",
+      "declaration": "bool socket_disconnected(int s);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 358
+      },
+      "exports": [
+        {
+          "name": "?socket_disconnected@@YA_NH@Z",
+          "ordinal": 783,
+          "rva": 684896,
+          "demangled": "bool __cdecl socket_disconnected(int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_setsockopt",
+      "declaration": "int socket_setsockopt(int s, int opt);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 359
+      },
+      "exports": [
+        {
+          "name": "?socket_setsockopt@@YAHHH@Z",
+          "ordinal": 788,
+          "rva": 684816,
+          "demangled": "int __cdecl socket_setsockopt(int, int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "socket_getsockopt",
+      "declaration": "int socket_getsockopt(int s, int opt, int& optval);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 360
+      },
+      "exports": [
+        {
+          "name": "?socket_getsockopt@@YAHHHAEAH@Z",
+          "ordinal": 785,
+          "rva": 684752,
+          "demangled": "int __cdecl socket_getsockopt(int, int, int &)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "tcp_recv",
+      "declaration": "int tcp_recv(int sock, BYTE* buf, int bufsize);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 361
+      },
+      "exports": [
+        {
+          "name": "?tcp_recv@@YAHHPEAEH@Z",
+          "ordinal": 791,
+          "rva": 684720,
+          "demangled": "int __cdecl tcp_recv(int, unsigned char *, int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "tcp_send",
+      "declaration": "int tcp_send(int sock, BYTE* buf, int bufsize);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 362
+      },
+      "exports": [
+        {
+          "name": "?tcp_send@@YAHHPEAEH@Z",
+          "ordinal": 792,
+          "rva": 684624,
+          "demangled": "int __cdecl tcp_send(int, unsigned char *, int)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "udp_recvfrom",
+      "declaration": "int udp_recvfrom(int sock, BYTE* buf, int bufsize, struct sockaddr_in* addr_from);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 363
+      },
+      "exports": [
+        {
+          "name": "?udp_recvfrom@@YAHHPEAEHPEAUsockaddr_in@@@Z",
+          "ordinal": 793,
+          "rva": 684560,
+          "demangled": "int __cdecl udp_recvfrom(int, unsigned char *, int, struct sockaddr_in *)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    },
+    {
+      "name": "udp_sendto",
+      "declaration": "int udp_sendto(int sock, BYTE* buf, int bufsize, struct sockaddr_in* addr_to);",
+      "source": {
+        "path": "inc/MVP_Platformtool.h",
+        "line": 364
+      },
+      "exports": [
+        {
+          "name": "?udp_sendto@@YAHHPEAEHPEAUsockaddr_in@@@Z",
+          "ordinal": 794,
+          "rva": 684512,
+          "demangled": "int __cdecl udp_sendto(int, unsigned char *, int, struct sockaddr_in *)"
+        }
+      ],
+      "availability": "export_verified",
+      "notes": "OS-specific declarations are conditional; consult the original header."
+    }
+  ],
+  "component_subcommands": [
+    {
+      "name": "MVP_EXPROPSET",
+      "id": 100,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 72
+      },
+      "target_zh": "任意支持组件",
+      "request_zh": "MVPEXPROPSET，结构为属性名[256]+show/readOnly/save2File/save2SubFile/UILevel+reserved[3]，pack(1)",
+      "response_zh": "返回格式未完整定义；用于设置元属性",
+      "behavior_evidence_zh": "生产 CustomProp.cpp:172；MVP_ComUi.cpp:203",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "MVP_SETMEMATTR",
+      "id": 101,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 73
+      },
+      "target_zh": "任意支持内存属性的组件",
+      "request_zh": "ATTR_MEM_DATA：szAttrName[256]、MemSize、MemBuff；图像时 MemBuff 内装 ATTR_IMAGE_DATA+像素/mask",
+      "response_zh": "写模板/内存；返回语义待实测",
+      "behavior_evidence_zh": "生产 SetImageAttrUi.cpp:220-233；ImageAttrDlg.cpp:184-199",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "MVP_GETMEMATTR",
+      "id": 102,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 74
+      },
+      "target_zh": "任意支持内存属性的组件",
+      "request_zh": "属性名，多个调用以 MAX_NAME_LEN=256 传入",
+      "response_zh": "二进制属性数据；图像为 ATTR_IMAGE_DATA*",
+      "behavior_evidence_zh": "生产 SetImageAttrUi.cpp:299-309",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "COMMANAGER_GETALLCOM",
+      "id": 200,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 77
+      },
+      "target_zh": "组件管理器",
+      "request_zh": "NULL,0",
+      "response_zh": "可选组件库文件列表，分号分隔；不是全部运行实例列表",
+      "behavior_evidence_zh": "生产 SelComponentDlg.cpp:101、DlgSelConfigFile.cpp:53",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "COMMANAGER_CHECKIMGDEVICESTATUS",
+      "id": 201,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 78
+      },
+      "target_zh": "组件管理器",
+      "request_zh": "检测器名称，MFC 使用名称字节数、不含末尾0",
+      "response_zh": "至少一个状态字节；*pRun==1 时禁止删除",
+      "behavior_evidence_zh": "生产 InspectorView.cpp:707",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "COMMANAGER_GETALLTAG",
+      "id": 202,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 79
+      },
+      "target_zh": "组件管理器",
+      "request_zh": "NULL,0",
+      "response_zh": "牌号列表，分号分隔",
+      "behavior_evidence_zh": "生产 SubPrjManaUi.cpp:69",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "COMMANAGER_DELETETAG",
+      "id": 203,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 80
+      },
+      "target_zh": "组件管理器",
+      "request_zh": "牌号名，生产调用长度256",
+      "response_zh": "删除牌号；返回契约待实测",
+      "behavior_evidence_zh": "生产 SubPrjManaUi.cpp:128",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "COMMANAGER_GETFILELIST",
+      "id": 204,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 81
+      },
+      "target_zh": "组件管理器",
+      "request_zh": "文件过滤器/路径；长度有的含0有的不含0，按版本核对",
+      "response_zh": "分号分隔文件列表",
+      "behavior_evidence_zh": "生产 ScriptEnv.cpp:247-256",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "COMMANAGER_GETIMGFILEDATA",
+      "id": 205,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 82
+      },
+      "target_zh": "组件管理器",
+      "request_zh": "图像文件路径",
+      "response_zh": "ATTR_IMAGE_DATA*，不是压缩文件原始字节",
+      "behavior_evidence_zh": "生产 ScriptEnv.cpp:269-275",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "COMMANAGER_READFILE",
+      "id": 206,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 83
+      },
+      "target_zh": "组件管理器",
+      "request_zh": "文件路径+末尾0",
+      "response_zh": "文件数据；脚本编辑器按文本使用，通用二进制长度契约未确认",
+      "behavior_evidence_zh": "生产 DlgScriptEdit.cpp:168",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "COMMANAGER_WRITEFILE",
+      "id": 207,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 84
+      },
+      "target_zh": "组件管理器",
+      "request_zh": "路径+0+文件内容；脚本保存还包含内容末尾0",
+      "response_zh": "写文件；返回契约待实测",
+      "behavior_evidence_zh": "生产 DlgScriptEdit.cpp:215-228",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "COMMANAGER_DELETEFILE",
+      "id": 208,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 85
+      },
+      "target_zh": "组件管理器",
+      "request_zh": "文件路径",
+      "response_zh": "删除文件；CMVPWrap 使用返回指针非NULL作为成功",
+      "behavior_evidence_zh": "生产 ScriptEnv.cpp:259-266",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "COMMANAGER_GETPATHINFO",
+      "id": 209,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 86
+      },
+      "target_zh": "组件管理器",
+      "request_zh": "NULL,0",
+      "response_zh": "至少3个连续0结尾路径：应用、工程、牌号",
+      "behavior_evidence_zh": "生产 main.cpp:499-511；MVPlatformView.cpp:576-596",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "COMMANAGER_BATCHSETATTR",
+      "id": 210,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 87
+      },
+      "target_zh": "组件管理器",
+      "request_zh": "批量写属性表达式文本，生产调用含0",
+      "response_zh": "批量设置；缺表达式语法及逐项错误/原子性契约",
+      "behavior_evidence_zh": "生产 ImageRecordUi.cpp:285-307",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "IOD_GETXMLDATA",
+      "id": 300,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 89
+      },
+      "target_zh": "IO/通讯规则组件",
+      "request_zh": "NULL,0",
+      "response_zh": "规则 XML 字符串",
+      "behavior_evidence_zh": "生产 DlgXmlEdit.cpp:266",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "IOD_SETXMLDATA",
+      "id": 301,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 90
+      },
+      "target_zh": "IO/通讯规则组件",
+      "request_zh": "XML文本+末尾0",
+      "response_zh": "更新规则；返回契约待实测",
+      "behavior_evidence_zh": "生产 DlgXmlEdit.cpp:346",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "PCP_GETCOMLIST",
+      "id": 302,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 91
+      },
+      "target_zh": "PCP接口组件",
+      "request_zh": "NULL,0",
+      "response_zh": "PCP组件列表",
+      "behavior_evidence_zh": "生产 DialogPCPAttr.cpp:50",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "PCP_GETATTRLIST",
+      "id": 303,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 92
+      },
+      "target_zh": "PCP接口组件",
+      "request_zh": "PCP组件名，长度256",
+      "response_zh": "PCP属性列表",
+      "behavior_evidence_zh": "生产 DialogPCPAttr.cpp:79",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "ISP_GETCURRENTIMAGE",
+      "id": 304,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 93
+      },
+      "target_zh": "图像检测器",
+      "request_zh": "NULL,0",
+      "response_zh": "ATTR_IMAGE_DATA*，检测器当前图像",
+      "behavior_evidence_zh": "生产 InspectorView.cpp:323",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "IPO_GETOUTPUTIMAGE",
+      "id": 305,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 94
+      },
+      "target_zh": "图像处理对象",
+      "request_zh": "NULL,0",
+      "response_zh": "ATTR_IMAGE_DATA*，算法输出图像",
+      "behavior_evidence_zh": "生产 InspectorView.cpp:950、ImageAttrDlg.cpp:104",
+      "evidence_level": "frontend_observed"
+    },
+    {
+      "name": "PRE_PROC_GET_CONTOUR",
+      "id": 400,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 97
+      },
+      "target_zh": "图像预处理工具",
+      "request_zh": "未见生产调用，不能仅凭名字确定全部参数",
+      "response_zh": "轮廓相关，需插件文档/实测",
+      "behavior_evidence_zh": "仅头文件枚举",
+      "evidence_level": "header_only"
+    },
+    {
+      "name": "PRE_PROC_GET_CONTOUR_REGION",
+      "id": 401,
+      "evidence": {
+        "path": "inc/MVP_CCommandList.h",
+        "line": 98
+      },
+      "target_zh": "图像预处理工具",
+      "request_zh": "ATTR_IMAGE_DATA及参数；可见设置fPara={1,10,30,...}",
+      "response_zh": "ATTR_IMAGE_DATA*；生产传入长度疑似不一致，需要实测",
+      "behavior_evidence_zh": "生产 SetImageAttrUi.cpp:354-370",
+      "evidence_level": "frontend_observed"
+    }
+  ],
+  "wire_command_ids": [
+    {
+      "name": "COMAND_GET_COMPONENT_TREE",
+      "id": 1
+    },
+    {
+      "name": "COMAND_GET_COMPONENT_ATTR_INFO",
+      "id": 2
+    },
+    {
+      "name": "COMAND_GET_ATTRIBUTE_INFO",
+      "id": 3
+    },
+    {
+      "name": "COMAND_GET_ATTRIBUTE_VAL",
+      "id": 4
+    },
+    {
+      "name": "COMAND_GET_ATTRIBUTE_REAL_VAL",
+      "id": 5
+    },
+    {
+      "name": "COMAND_GET_ATTRIBUTE_LINK",
+      "id": 6
+    },
+    {
+      "name": "COMAND_SET_ATTRIBUTE_VAL",
+      "id": 7
+    },
+    {
+      "name": "COMAND_SET_ATTRIBUTE_LINK",
+      "id": 8
+    },
+    {
+      "name": "COMAND_MODIFY_STRLIST",
+      "id": 9
+    },
+    {
+      "name": "COMAND_GET_INSPECTOR_BY_IMAGEOBJ",
+      "id": 10
+    },
+    {
+      "name": "COMAND_ADD_COMPONENT",
+      "id": 11
+    },
+    {
+      "name": "COMAND_DEL_COMPONENT",
+      "id": 12
+    },
+    {
+      "name": "COMAND_GET_COMPONENT_SLOT_INFO",
+      "id": 13
+    },
+    {
+      "name": "COMAND_COMPONENT_COMMAND",
+      "id": 14
+    },
+    {
+      "name": "COMAND_REGISTE_EVENT",
+      "id": 15
+    },
+    {
+      "name": "COMAND_UNREGISTE_EVENT",
+      "id": 16
+    },
+    {
+      "name": "COMAND_HOST_QUIT_NOTIFY",
+      "id": 17
+    },
+    {
+      "name": "COMAND_QUERY_DEV_INFO",
+      "id": 18
+    },
+    {
+      "name": "COMAND_GET_IMAGE_INFO",
+      "id": 19
+    },
+    {
+      "name": "COMAND_GET_PROC_IMAGE_RESULT",
+      "id": 20
+    },
+    {
+      "name": "COMAND_QUERY_COMPONENT_FROM_LIB",
+      "id": 21
+    },
+    {
+      "name": "COMAND_REPORT_EVENT",
+      "id": 31
+    },
+    {
+      "name": "COMAND_DEBUG_MSG",
+      "id": 100
+    }
+  ],
+  "host_script_functions": [
+    {
+      "name": "MVP_Printf",
+      "declaration": "void MVP_Printf(char *fmt, ...);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 79
+      }
+    },
+    {
+      "name": "MVP_GetWorkDir",
+      "declaration": "void MVP_GetWorkDir(char *szAppDir,char *szPrjDir,char *szSubPrjDir);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 80
+      }
+    },
+    {
+      "name": "MVP_GetTimeStamp_us",
+      "declaration": "unsigned long MVP_GetTimeStamp_us();",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 81
+      }
+    },
+    {
+      "name": "MVP_Math",
+      "declaration": "double MVP_Math(int FunType,double fVal);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 82
+      }
+    },
+    {
+      "name": "MVP_AddNewImgObj",
+      "declaration": "bool MVP_AddNewImgObj(MVP_HANDLE hOwner,char *szFactroyName,char *szNewComName);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 87
+      }
+    },
+    {
+      "name": "GetSelfName",
+      "declaration": "char *GetSelfName(MVP_HANDLE hOwner);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 89
+      }
+    },
+    {
+      "name": "AddAttribute",
+      "declaration": "bool AddAttribute(MVP_HANDLE hOwner,char *szAttrName,int Type,char *szGroupName,char *szDiscribe);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 90
+      }
+    },
+    {
+      "name": "SetEnumElement",
+      "declaration": "bool SetEnumElement(MVP_HANDLE hOwner,char *szAttrName,char *szOptionList);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 91
+      }
+    },
+    {
+      "name": "SetAttrProp",
+      "declaration": "bool SetAttrProp(MVP_HANDLE hOwner,char *szAttrName,unsigned int PropWord);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 92
+      }
+    },
+    {
+      "name": "AddRecvSlot",
+      "declaration": "bool AddRecvSlot(MVP_HANDLE hOwner,char *szSlotName,int Type);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 93
+      }
+    },
+    {
+      "name": "AddSendSlot",
+      "declaration": "bool AddSendSlot(MVP_HANDLE hOwner,char *szSlotName,int Type);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 94
+      }
+    },
+    {
+      "name": "GetAttrVal",
+      "declaration": "char *GetAttrVal(MVP_HANDLE hOwner,char *szAttrName);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 95
+      }
+    },
+    {
+      "name": "SetAttrVal",
+      "declaration": "bool SetAttrVal(MVP_HANDLE hOwner,char *szAttrName,char *szVal);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 96
+      }
+    },
+    {
+      "name": "SendData",
+      "declaration": "bool SendData(MVP_HANDLE hOwner,char *szSlotName,void *pData,int len);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 97
+      }
+    },
+    {
+      "name": "SendMVPData",
+      "declaration": "bool SendMVPData(MVP_HANDLE hOwner,char *szSlotName,void *hMVPData);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 98
+      }
+    },
+    {
+      "name": "EnableRunStateNotify",
+      "declaration": "bool EnableRunStateNotify(MVP_HANDLE hOwner);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 100
+      }
+    },
+    {
+      "name": "CREATE_MVPDATA",
+      "declaration": "void *CREATE_MVPDATA(int size, const void* pDataSrc);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 103
+      }
+    },
+    {
+      "name": "RELEASE_MVPDATA",
+      "declaration": "bool RELEASE_MVPDATA(void *hMVPData);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 104
+      }
+    },
+    {
+      "name": "KEEP_MVPDATA",
+      "declaration": "bool KEEP_MVPDATA(void *hMVPData);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 105
+      }
+    },
+    {
+      "name": "GET_MVPDATA_INFO",
+      "declaration": "bool GET_MVPDATA_INFO(void *hMVPData,void **pData,int *plen);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 106
+      }
+    },
+    {
+      "name": "SET_ATTACH_DATA",
+      "declaration": "void SET_ATTACH_DATA(void* hMVPData, unsigned int index,void *UserData);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 107
+      }
+    },
+    {
+      "name": "GET_ATTACH_DATA",
+      "declaration": "void *GET_ATTACH_DATA(void* hMVPData, unsigned int index);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 108
+      }
+    },
+    {
+      "name": "ASNY_SAVE_IMAGE_FILE",
+      "declaration": "bool ASNY_SAVE_IMAGE_FILE(void* hMVPData, char* szFilePath);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 109
+      }
+    },
+    {
+      "name": "GET_LOCATION_IN_PIX",
+      "declaration": "bool GET_LOCATION_IN_PIX(char *szObjName,double *XInPix,double *YInPix,double *AngleInPix);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 111
+      }
+    },
+    {
+      "name": "SetLocation",
+      "declaration": "bool SetLocation(MVP_HANDLE hOwner,double x,double y,double angle);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 112
+      }
+    },
+    {
+      "name": "MVP_SubCfgRename",
+      "declaration": "bool MVP_SubCfgRename(MVP_HANDLE hOwner, const char* pOldSubName, const char* pNewSubName);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 113
+      }
+    },
+    {
+      "name": "MVP_SetDrawPen",
+      "declaration": "bool MVP_SetDrawPen(MVP_HANDLE hOwner,int Width,unsigned char RVal,unsigned char GVal,unsigned char BVal);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 116
+      }
+    },
+    {
+      "name": "MVP_DrawText",
+      "declaration": "bool MVP_DrawText(MVP_HANDLE hOwner,char *pStr,int Ox,int Oy,int Osize);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 117
+      }
+    },
+    {
+      "name": "MVP_DrawLine",
+      "declaration": "bool MVP_DrawLine(MVP_HANDLE hOwner,int StartX,int StartY,int EndX,int EndY);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 118
+      }
+    },
+    {
+      "name": "MVP_DrawRect",
+      "declaration": "bool MVP_DrawRect(MVP_HANDLE hOwner,int left,int top,int right,int bottom);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 119
+      }
+    },
+    {
+      "name": "MVP_DrawEllipse",
+      "declaration": "bool MVP_DrawEllipse(MVP_HANDLE hOwner,int left,int top,int right,int bottom);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 120
+      }
+    },
+    {
+      "name": "MVP_SaveDrawImage",
+      "declaration": "void MVP_SaveDrawImage(MVP_HANDLE hOwner,char *szImageFilePath);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 121
+      }
+    },
+    {
+      "name": "MVP_CloneImage",
+      "declaration": "void *MVP_CloneImage(void *hMVPData);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 125
+      }
+    },
+    {
+      "name": "MVP_BeginCloneDraw",
+      "declaration": "void *MVP_BeginCloneDraw(void *hMVPData,int PenWidth,unsigned char RVal,unsigned char GVal,unsigned char BVal);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 126
+      }
+    },
+    {
+      "name": "MVP_CloneDrawText",
+      "declaration": "bool MVP_CloneDrawText(void *hPaintDev,char *pStr,int Ox,int Oy,int Osize);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 127
+      }
+    },
+    {
+      "name": "MVP_CloneDrawLine",
+      "declaration": "bool MVP_CloneDrawLine(void *hPaintDev,int StartX,int StartY,int EndX,int EndY);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 128
+      }
+    },
+    {
+      "name": "MVP_CloneDrawRect",
+      "declaration": "bool MVP_CloneDrawRect(void *hPaintDev,int left,int top,int right,int bottom);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 129
+      }
+    },
+    {
+      "name": "MVP_CloneDrawEllipse",
+      "declaration": "bool MVP_CloneDrawEllipse(void *hPaintDev,int left,int top,int right,int bottom);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 130
+      }
+    },
+    {
+      "name": "MVP_EndCloneDraw",
+      "declaration": "bool MVP_EndCloneDraw(void *hPaintDev);",
+      "context": "MVP-hosted TCC component script; not a standalone DLL import",
+      "source": {
+        "path": "bin_win64/tcc/include/mvp.h",
+        "line": 131
+      }
+    }
+  ],
+  "qapp_optional_c_exports": [
+    {
+      "name": "CreateInst",
+      "declaration": "int\tCreateInst(const char* name, int bShow, void* hwndParent, const char *pWorkPath);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 99
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    },
+    {
+      "name": "DestroyInst",
+      "declaration": "int DestroyInst(int index);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 113
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    },
+    {
+      "name": "IsInitEnd",
+      "declaration": "bool IsInitEnd(int index);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 129
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    },
+    {
+      "name": "SetShowInst",
+      "declaration": "int SetShowInst(int index, int bShow);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 134
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    },
+    {
+      "name": "SetShowWnd",
+      "declaration": "int SetShowWnd(int index, const char* pWndName, int bShow);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 149
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    },
+    {
+      "name": "SetButtonHandle",
+      "declaration": "int SetButtonHandle(int index, const char* pWndName, const char *btnModStr);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 168
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    },
+    {
+      "name": "SetWndRect",
+      "declaration": "int SetWndRect(int index, const char* pWndName, int ax, int ay, int aw, int ah);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 198
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    },
+    {
+      "name": "SetAttrVal",
+      "declaration": "bool SetAttrVal(const char* szComName, const char* szAttrName, const char* AttrVal);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 210
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    },
+    {
+      "name": "GetAttrVal",
+      "declaration": "const  char* GetAttrVal(const char* szComponentName, const char* szAttrName);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 215
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    },
+    {
+      "name": "GetProcImageResult",
+      "declaration": "PROC_IMAGE_RESULT* GetProcImageResult(const char* szComponentName);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 220
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    },
+    {
+      "name": "GetBytesPerPixel",
+      "declaration": "int GetBytesPerPixel(int iPixelFormat);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 225
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    },
+    {
+      "name": "GetAttrValExt",
+      "declaration": "int GetAttrValExt(const char* szComponentName, const char* szAttrName, char *szRetVal, int retMaxSize);",
+      "evidence": {
+        "path": "MVP_QApp/ExprotDll.cpp",
+        "line": 231
+      },
+      "dll": "MVP_QApp.dll",
+      "export_verified": true
+    }
+  ],
+  "qapp_optional_inprocess_slots": [
+    {
+      "name": "findWidget",
+      "declaration": "QWidget* findWidget(QString objName, QWidget* ParentWidget = NULL);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 43
+      }
+    },
+    {
+      "name": "setMVPAttrVal",
+      "declaration": "bool setMVPAttrVal(QString FullAttrName, QString ValStr);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 44
+      }
+    },
+    {
+      "name": "getMVPAttrVal",
+      "declaration": "QString getMVPAttrVal(QString FullAttrName);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 45
+      }
+    },
+    {
+      "name": "MVPCommand",
+      "declaration": "QByteArray MVPCommand(const QString& ComName, int CommandID, const QByteArray& InData);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 46
+      }
+    },
+    {
+      "name": "getMVPFileList",
+      "declaration": "QStringList getMVPFileList(QString FileFilter);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 48
+      }
+    },
+    {
+      "name": "delFile",
+      "declaration": "bool delFile(QString FilePath);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 49
+      }
+    },
+    {
+      "name": "getImageFromMVPFile",
+      "declaration": "QImage getImageFromMVPFile(QString FilePath);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 50
+      }
+    },
+    {
+      "name": "getImageFromAttr",
+      "declaration": "QImage getImageFromAttr(QString FullAttrName);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 51
+      }
+    },
+    {
+      "name": "getProjectPath",
+      "declaration": "QString getProjectPath();",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 54
+      }
+    },
+    {
+      "name": "getSubProjectPath",
+      "declaration": "QString getSubProjectPath();",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 55
+      }
+    },
+    {
+      "name": "getProjectUiPath",
+      "declaration": "QString getProjectUiPath();",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 56
+      }
+    },
+    {
+      "name": "getInspectorSecenByName",
+      "declaration": "CInspectorScene* getInspectorSecenByName(QString inspectorName);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 57
+      }
+    },
+    {
+      "name": "getInspectorNameList",
+      "declaration": "QStringList getInspectorNameList();",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 58
+      }
+    },
+    {
+      "name": "MVPImageToQimage",
+      "declaration": "QImage MVPImageToQimage(ATTR_IMAGE_DATA* pImageData);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 59
+      }
+    },
+    {
+      "name": "LoadUi",
+      "declaration": "QWidget* LoadUi(const QString& UiFileName);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 61
+      }
+    },
+    {
+      "name": "SendMessage",
+      "declaration": "void SendMessage(QString SendObjName, QString MsgID, QVariant data);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 62
+      }
+    },
+    {
+      "name": "widgetVerifyIdentity",
+      "declaration": "bool widgetVerifyIdentity(QWidget *pWidget);",
+      "availability": "in_process_PythonQt_or_QML",
+      "evidence": {
+        "path": "MVP_QApp/ScriptEnv.h",
+        "line": 64
+      }
+    }
+  ],
+  "runtime_discovery": {
+    "factory_component_slot_tree": "MVP_GetComponentTree",
+    "component_attributes": "MVP_GetComponentAttrInfo",
+    "single_attribute": "MVP_GetAttrInfo",
+    "slot_info": "MVP_GetComponentSlotInfo",
+    "private_subcommand_enumerator": null
+  },
+  "completeness_limits": [
+    "Private command IDs and semantics not present in source cannot be recovered completely from symbol names.",
+    "No universal arbitrary-slot packet subscription API has been confirmed.",
+    "HTTP contract is partial; consult WebAPI_Observed.json.",
+    "TCCScript test executable and QAppSimulator contain mocks and are not production-runtime validation."
+  ]
+}

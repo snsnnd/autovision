@@ -14,6 +14,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import psutil
@@ -96,13 +97,33 @@ def bridge_stop() -> int:
     return client(["--op", "exit"])
 
 
+def ensure_bridge(timeout: float = 15.0) -> bool:
+    """确保 UI 桥在运行：没有就自动请求一次 UAC 启动，并等到桥进程就绪。
+
+    这是把“先手动 bridge-start”绑进调用方：run/click 一类命令不再让用户
+    自己先跑一条前置命令，而是在需要时自动拉起桥。
+    """
+    if bridge_running():
+        return True
+    if bridge_start() != 0:
+        return False
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if bridge_running():
+            time.sleep(1.0)          # 进程已起，等 ACP/管道就绪
+            return True
+        time.sleep(0.3)
+    print("UI 桥启动后 %.0f 秒内未就绪。" % timeout)
+    return False
+
+
 def client(args: list[str]) -> int:
     script = paths.TOOLKIT / "ui_client.py"
     if not script.exists():
         raise SystemExit("找不到 %s" % script)
     _check_process(args)
-    if not bridge_running() and "--op" in args and "exit" not in args:
-        raise SystemExit("UI 桥未运行，先执行 `mvpcli ui bridge-start`（需管理员/UAC）。")
+    if "--op" in args and "exit" not in args and not ensure_bridge():
+        raise SystemExit("无法启动 UI 桥（UAC 被取消？），界面操作未执行。")
     cmd = [sys.executable, str(script), *args]
     print("$ " + " ".join(cmd))
     return subprocess.run(cmd, cwd=str(paths.TOOLKIT)).returncode
@@ -114,8 +135,8 @@ def client_capture(args: list[str], timeout: float = 30.0) -> str | None:
     if not script.exists():
         raise SystemExit("找不到 %s" % script)
     _check_process(args)
-    if not bridge_running():
-        raise SystemExit("UI 桥未运行，先执行 `mvpcli ui bridge-start`（需管理员/UAC）。")
+    if not ensure_bridge():
+        raise SystemExit("无法启动 UI 桥（UAC 被取消？），界面操作未执行。")
     cmd = [sys.executable, str(script), *args]
     print("$ " + " ".join(cmd))
     try:

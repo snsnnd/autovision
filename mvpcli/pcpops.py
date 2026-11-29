@@ -16,7 +16,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from . import flashops, paths, projectops as po
+from . import flashops, fsutil, paths, projectops as po
 
 paths.add_toolkit_path()
 import mvp_project_lib as mvp  # noqa: E402
@@ -148,9 +148,9 @@ def _write_desc(path: Path, new_text: str, summary: list[str], apply: bool) -> i
     import project_guard as guard
     guard.backup(paths.ROOT, [po._rel(path)], d)   # noqa: SLF001
     old_raw = path.read_bytes()
-    path.write_bytes(new_text.encode("utf-8"))
+    fsutil.write_bytes(path, new_text.encode("utf-8"))
     if path.read_bytes().decode("utf-8", errors="replace") != new_text:
-        path.write_bytes(old_raw)
+        fsutil.write_bytes(path, old_raw)
         raise SystemExit("写回校验失败，已还原原文件")
     print("OK 已写入；备份: %s" % d)
     print("提示: PCP 组件描述文件改动需**重开工程**才生效（AGENTS §6）。")

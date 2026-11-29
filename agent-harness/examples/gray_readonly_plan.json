@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "project": "cli_gray_acceptance_20261127",
+  "operations": [
+    {
+      "op": "component.add",
+      "project": "cli_gray_acceptance_20261127",
+      "type": "颜色统计工具",
+      "from_project": "test"
+    },
+    {
+      "op": "project.validate",
+      "project": "cli_gray_acceptance_20261127"
+    },
+    {
+      "op": "project.resources",
+      "project": "cli_gray_acceptance_20261127"
+    }
+  ]
+}
