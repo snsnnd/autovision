@@ -317,10 +317,11 @@
     const box = $("settings-locations-list");
     if (!box) return;
     box.innerHTML = state.locations.map((loc) => `
-      <div class="loc-card">
+      <div class="loc-card" data-loc-card="${esc(loc.loc_id)}">
         <div style="min-width:0;flex:1;">
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-            <strong style="word-break:break-all;">${esc(loc.name)}</strong>
+            <input type="text" class="input-clean loc-rename-input" data-rename-input="${esc(loc.loc_id)}" value="${esc(loc.name)}" style="font-weight:600;max-width:210px;" />
+            <button type="button" class="btn-soft" data-rename-loc="${esc(loc.loc_id)}">重命名</button>
             <span class="status-chip ${loc.exe_exists ? "ok" : "warn"}">
               ${loc.exe_exists ? "MVPlatform.exe 就绪" : "仅工程目录"}
             </span>
@@ -329,24 +330,39 @@
           <div class="mono muted" style="font-size:11px;margin-top:4px;word-break:break-all;">程序: ${esc(loc.exe_path)}</div>
           <div class="mono muted" style="font-size:11px;word-break:break-all;">工程: ${esc(loc.project_dir)}</div>
         </div>
-        <div style="display:flex;gap:6px;">
-          <button type="button" class="btn-soft" data-use-loc="${esc(loc.loc_id)}">切换</button>
-          ${loc.removable ? `<button type="button" class="btn-soft" data-del-loc="${esc(loc.loc_id)}">移除</button>` : ""}
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${loc.removable ? `<button type="button" class="btn-soft" data-del-loc="${esc(loc.loc_id)}">移除</button>` : `<span class="muted" style="font-size:11px;">仅剩此位置</span>`}
         </div>
       </div>`).join("");
 
-    box.querySelectorAll("[data-use-loc]").forEach((b) => {
+    box.querySelectorAll("[data-rename-loc]").forEach((b) => {
       b.addEventListener("click", async () => {
-        await switchLocation(b.dataset.useLoc);
-        $("settings-modal").classList.add("hidden");
+        const lid = b.dataset.renameLoc;
+        const inp = box.querySelector(`[data-rename-input="${CSS.escape(lid)}"]`);
+        const newName = inp ? inp.value.trim() : "";
+        if (!newName) { showToast("名称不能为空", true); return; }
+        try {
+          await api(`/api/locations/${encodeURIComponent(lid)}/rename`, {
+            method: "POST",
+            body: JSON.stringify({ name: newName }),
+          });
+          await loadOverview();
+          showToast(`已重命名为：${newName}`);
+        } catch (err) {
+          showToast(`重命名失败：${err.message}`, true);
+        }
       });
     });
     box.querySelectorAll("[data-del-loc]").forEach((b) => {
       b.addEventListener("click", async () => {
-        await api(`/api/locations/${encodeURIComponent(b.dataset.delLoc)}`, { method: "DELETE" });
-        if (state.activeLocId === b.dataset.delLoc) state.activeLocId = null;
-        await loadOverview();
-        await loadAlgos();
+        try {
+          await api(`/api/locations/${encodeURIComponent(b.dataset.delLoc)}`, { method: "DELETE" });
+          if (state.activeLocId === b.dataset.delLoc) state.activeLocId = null;
+          await loadOverview();
+          showToast("已移除该 MVP 位置");
+        } catch (err) {
+          showToast(`移除失败：${err.message}`, true);
+        }
       });
     });
   }
@@ -357,106 +373,12 @@
     const loc = state.locations.find((l) => l.loc_id === locId);
     updateActiveLocationHeader();
     renderLocationsTree();
-    await loadAlgos();
     if (loc && loc.projects && loc.projects.length > 0) {
       await selectProject(loc.projects[0].name, locId);
     } else {
       state.selectedProject = null;
       $("crumb-project").textContent = "（暂无工程）";
     }
-  }
-
-  async function loadAlgos() {
-    const lib = $("algo-lib-filter").value;
-    const params = new URLSearchParams({ all: "true" });
-    if (state.activeLocId) params.set("loc_id", state.activeLocId);
-    if (lib) params.set("lib", lib);
-    const data = await api(`/api/algos?${params.toString()}`);
-    state.algos = data.algorithms || [];
-    state.libraries = data.libraries || [];
-    renderLibraryDropdown(lib);
-    renderAlgos($("right-search").value);
-  }
-
-  function renderLibraryDropdown(selectedLib) {
-    const sel = $("algo-lib-filter");
-    const libs = state.libraries || [];
-    const totalComponents = libs.reduce((acc, l) => acc + (l.component_count || 0), 0);
-    const opts = [`<option value="">全部组件库（共 ${libs.length} 个 DLL / ${totalComponents} 项）</option>`]
-      .concat(
-        libs.map((l) => {
-          const note = l.component_count > 0 ? `${l.component_count} 项` : "辅助/封装库";
-          return `<option value="${esc(l.name)}">${esc(l.name)}.dll (${note})</option>`;
-        })
-      );
-    sel.innerHTML = opts.join("");
-    sel.value = selectedLib || "";
-  }
-
-  function renderAlgos(filterText = "") {
-    const q = filterText.trim().toLowerCase();
-    const items = state.algos.filter((a) => {
-      if (state.algoCategory && a.category !== state.algoCategory) return false;
-      if (!q) return true;
-      return (
-        a.name.toLowerCase().includes(q) ||
-        (a.category || "").toLowerCase().includes(q) ||
-        (a.library_dlls || []).some((d) => d.toLowerCase().includes(q))
-      );
-    });
-    $("algos-count").textContent = String(items.length);
-    $("algos-list").innerHTML = items.map((a) => {
-      const dot = a.status === "ready" ? "ok" : a.status === "library-ui-ready" ? "warn" : "";
-      const catText = CAT_LABELS[a.category] || a.category;
-      const dllText = (a.library_dlls || [])[0] || "-";
-      return `
-        <button type="button" class="rail-item" data-algo="${esc(a.name)}">
-          <span class="rail-item-name"><span class="dot ${dot}"></span> ${esc(a.name)}</span>
-          <span class="mono muted" style="font-size:11px;">${esc(dllText)} · ${esc(catText)}</span>
-        </button>`;
-    }).join("") || `<div class="empty-note">当前过滤条件下无匹配组件（共 ${state.libraries.length} 个组件库）</div>`;
-
-    $("algos-list").querySelectorAll("[data-algo]").forEach((btn) => {
-      btn.addEventListener("click", () => openAlgoModal(btn.dataset.algo));
-    });
-  }
-
-  async function openAlgoModal(algoName) {
-    const q = locQuery();
-    const data = await api(`/api/algos/${encodeURIComponent(algoName)}${q ? "?" + q : ""}`);
-    $("algo-modal-title").textContent = `${data.name}（${CAT_LABELS[data.category] || data.category}）`;
-    const ui = data.ui_schema || {};
-    $("algo-modal-body").innerHTML = `
-      <div class="card" style="margin-bottom:10px;">
-        <div class="card-head-row">
-          <h4>组件库归属与装配动作</h4>
-          <button type="button" class="btn-dark" id="btn-insert-algo">+ 加入需求与方案</button>
-        </div>
-        <div class="mono">所属组件库 DLL: ${(data.library_dlls || []).join(", ") || "（未知）"}</div>
-        <div class="mono muted" style="margin-top:4px;">现有工程模板: ${(data.templates || []).map((t) => `${t.project}:${t.instance}`).join(", ") || "暂无工程实例模板"}</div>
-      </div>
-      <div class="card" style="margin-bottom:10px;">
-        <h4>原生 UI 定义（输入参数 ${(ui.inputs || []).length} / 链接 ${(ui.links || []).length}）</h4>
-        <div class="mono">参数: ${(ui.inputs || []).join("、") || "（无）"}</div>
-        <div class="mono" style="margin-top:4px;">链接: ${(ui.links || []).join("、") || "（无）"}</div>
-        <div class="mono" style="margin-top:4px;">输出: ${(ui.outputs || []).join("、") || "（无）"}</div>
-      </div>
-      <div class="card">
-        <h4>默认属性示例</h4>
-        <pre class="brief-md">${esc(JSON.stringify(data.sample_props || [], null, 2))}</pre>
-      </div>`;
-    $("btn-insert-algo").addEventListener("click", () => {
-      const dll = (data.library_dlls || [])[0] || "Com_dll";
-      const keyInputs = (ui.inputs || []).slice(0, 6).join("、") || "默认参数";
-      const snippet = `使用「${data.name}」（${dll}，关键参数: ${keyInputs}）`;
-      const g = $("input-goal");
-      g.value = g.value.trim() ? `${g.value.trim()}；${snippet}` : snippet;
-      const pn = $("plan-text");
-      if (pn) pn.value = pn.value.trim() ? `${pn.value.trim()}\n- [选型] ${snippet}` : `- [选型] ${snippet}`;
-      $("algo-modal").classList.add("hidden");
-      showToast(`已将 ${data.name} 加入需求与方案要点`);
-    });
-    $("algo-modal").classList.remove("hidden");
   }
 
   function switchStageMode(mode) {
@@ -519,7 +441,6 @@
     if (locId && locId !== state.activeLocId) {
       state.activeLocId = locId;
       updateActiveLocationHeader();
-      loadAlgos();
     }
     state.selectedProject = projName;
     $("crumb-project").textContent = projName;
@@ -887,9 +808,6 @@
     const ws = projData.workspace || {};
     $("requirements-text").value = ws.requirements_text || "";
     $("plan-text").value = ws.plan_notes || "";
-    if ($("req-system-prompt")) {
-      $("req-system-prompt").value = ws.system_prompt || state.prompts.workspace_analyze || "";
-    }
     const badge = $("req-confirm-badge");
     if (badge) {
       badge.textContent = ws.confirmed ? `已确认 (${ws.confirmed_at || ""})` : "待确认";
@@ -1492,7 +1410,6 @@
         loc_id: state.activeLocId,
         requirements_text: $("requirements-text").value,
         plan_notes: $("plan-text").value,
-        system_prompt: $("req-system-prompt") ? $("req-system-prompt").value : undefined,
         confirmed,
       }),
     });
@@ -1527,7 +1444,7 @@
           loc_id: state.activeLocId,
           agent: "pi",
           agent_options: agentOptions,
-          system_prompt: $("req-system-prompt") ? $("req-system-prompt").value.trim() : undefined,
+          system_prompt: state.prompts.workspace_analyze || undefined,
         }),
       });
       const ws = out.workspace || {};
@@ -1601,8 +1518,7 @@
     else closeRightPane();
   });
 
-  $("btn-nav-diagnose").addEventListener("click", runDiagnose);
-  $("btn-nav-algos").addEventListener("click", () => openRightPane("algos"));
+  $("btn-nav-diagnose").addEventListener("click", () => openRightPane("monitor"));
   $("btn-quick-share").addEventListener("click", exportShare);
 
   $("btn-scan-locs").addEventListener("click", scanLocations);
@@ -1628,7 +1544,6 @@
       $("input-loc-projdir").value = "";
       state.activeLocId = res.location.loc_id;
       await loadOverview();
-      await loadAlgos();
       showToast(`已添加 MVP 位置：${res.location.name}`);
     } catch (err) {
       showToast(`添加位置失败：${err.message}`, true);
@@ -1641,17 +1556,6 @@
   document.querySelectorAll("#right-menu .rtab").forEach((btn) => {
     btn.addEventListener("click", () => switchRightPanel(btn.dataset.panel));
   });
-  document.querySelectorAll("#algo-cat-pills .cat-pill").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.algoCategory = btn.dataset.cat;
-      document.querySelectorAll("#algo-cat-pills .cat-pill").forEach((b) => b.classList.toggle("active", b === btn));
-      renderAlgos($("right-search").value);
-    });
-  });
-  $("right-search").addEventListener("input", (e) => {
-    if ($("panel-algos").classList.contains("active")) renderAlgos(e.target.value);
-  });
-  $("algo-lib-filter").addEventListener("change", loadAlgos);
   setupCanvasPanZoom();
   $("btn-canvas-fit").addEventListener("click", () => {
     if (state.currentProjData) renderMvpCanvas(state.currentProjData, { fit: true });
@@ -1696,11 +1600,7 @@
     }
   });
 
-  $("btn-close-algo").addEventListener("click", () => $("algo-modal").classList.add("hidden"));
   $("btn-ai-analyze").addEventListener("click", runAiAnalyze);
-  $("btn-toggle-sysprompt").addEventListener("click", () => $("sysprompt-box").classList.toggle("hidden"));
-  $("btn-run-diagnose").addEventListener("click", runDiagnose);
-  $("btn-export-share").addEventListener("click", exportShare);
   $("btn-save-workspace").addEventListener("click", async () => {
     await saveWorkspaceEdits({ confirmed: false });
     showToast("需求与方案修订已保存");
@@ -1841,11 +1741,19 @@
     const ns = cur.native_summary || {};
     summaryEl.innerHTML = `
       <h4>Pi 运行时与桌面端环境状态</h4>
-      <div class="mono" style="font-size:11.5px;">可执行入口: ${esc(cur.executable || "未检测到 node/pi")}${ns.bundled_runtime ? ` · 桌面包: ${esc(ns.bundled_runtime)}` : ""}</div>
-      <div class="mono muted" style="font-size:11.5px;margin-top:3px;">原生配置目录: ${esc(cur.native_config_path)}</div>
+      <div class="mono" style="font-size:11.5px;">可执行入口: ${esc(cur.executable || "未检测到 node/pi")}</div>
+      <div class="mono muted" style="font-size:11.5px;margin-top:3px;">原生配置目录: ${esc(cur.native_config_path)} · 已加载 settings.json: ${ns.settings_loaded ? "是" : "否"}</div>
       <div class="mono muted" style="font-size:11.5px;margin-top:3px;">已登录服务商: ${esc((ns.auth_providers || []).join("、") || "（未读取到 auth.json，可下方填 Key）")} · 可选模型数: ${(ns.models || []).length}</div>`;
 
-    fieldsEl.innerHTML = (cur.fields || []).map((f) => {
+    const groupsOrder = [];
+    const grouped = {};
+    for (const f of (cur.fields || [])) {
+      const g = f.group || "基础配置";
+      if (!grouped[g]) { grouped[g] = []; groupsOrder.push(g); }
+      grouped[g].push(f);
+    }
+
+    const renderFieldHtml = (f) => {
       const fullCls = f.type === "textarea" || f.type === "boolean" ? "full" : "";
       const val = f.value ?? "";
       if (f.type === "boolean") {
@@ -1887,7 +1795,13 @@
           <label>${esc(f.label)}</label>
           <input type="${inpType}" class="input-clean" data-agent-field="${esc(f.key)}" value="${esc(val)}" placeholder="${esc(f.placeholder || "")}" autocomplete="off" />
         </div>`;
-    }).join("");
+    };
+
+    fieldsEl.innerHTML = groupsOrder.map((gName) => `
+      <div class="agent-group-card">
+        <div class="agent-group-title">${esc(gName)}</div>
+        <div class="agent-fields-grid">${grouped[gName].map(renderFieldHtml).join("")}</div>
+      </div>`).join("");
   }
 
   $("agent-config-form").addEventListener("submit", async (e) => {
@@ -1923,10 +1837,6 @@
       state.prompts = data.prompts || {};
       state.promptCatalog = data.prompt_catalog || [];
       renderPipelineSettings();
-      renderPromptsSettings();
-      if ($("req-system-prompt") && !$("req-system-prompt").value.trim() && state.prompts.workspace_analyze) {
-        $("req-system-prompt").value = state.prompts.workspace_analyze;
-      }
     } catch (_) {}
   }
 
@@ -1942,7 +1852,24 @@
       auto_approve: { label: "跳过等待自动批准", type: "boolean" },
       export_share: { label: "同时导出共享交付包", type: "boolean" },
     };
-    box.innerHTML = (state.pipelineStages || []).map((st, idx) => {
+
+    const renderPromptItemsHtml = (items) => {
+      if (!items.length) return "";
+      return `
+        <div class="stage-prompts-box">
+          ${items.map((p) => `
+            <div class="stage-prompt-item">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                <strong style="font-size:12px;">${esc(p.title)}</strong>
+                <span class="badge mono" title="可用模板变量">${esc(p.placeholders || "")}</span>
+              </div>
+              <div class="injection-pill">${esc(p.injection_point || p.usage || "")}</div>
+              <textarea class="input-clean" rows="3" data-prompt-input="${esc(p.key)}">${esc(p.value || "")}</textarea>
+            </div>`).join("")}
+        </div>`;
+    };
+
+    const stageCards = (state.pipelineStages || []).map((st, idx) => {
       const params = st.params || {};
       const paramsHtml = Object.entries(params).map(([pk, pv]) => {
         const pm = paramMeta[pk] || { label: pk, type: typeof pv === "boolean" ? "boolean" : (typeof pv === "number" ? "number" : "text") };
@@ -1954,6 +1881,20 @@
         }
         return `<label class="pipeline-param-item"><span>${esc(pm.label)}</span><input type="${pm.type === "number" ? "number" : "text"}" class="input-clean" style="width:74px;" ${pm.min ? `min="${pm.min}"` : ""} ${pm.max ? `max="${pm.max}"` : ""} data-stage-param="${esc(st.id)}:${esc(pk)}" value="${esc(pv)}" /></label>`;
       }).join("");
+
+      const substeps = st.substeps || [];
+      const substepsHtml = substeps.length
+        ? `<div class="substeps-box">
+             <div class="muted" style="font-size:11px;font-weight:600;">模块内部执行步骤（可单独开关）：</div>
+             ${substeps.map((sub) => `
+               <label class="chk" style="font-size:12px;">
+                 <input type="checkbox" data-stage-sub="${esc(st.id)}:${esc(sub.id)}" ${sub.enabled !== false ? "checked" : ""} />
+                 <span>${esc(sub.label)}</span>
+               </label>`).join("")}
+           </div>`
+        : "";
+
+      const boundPrompts = (state.promptCatalog || []).filter((p) => p.stage_id === st.id);
 
       return `
         <div class="pipeline-stage-card ${st.enabled === false ? "disabled" : ""}" data-stage-card="${esc(st.id)}">
@@ -1973,8 +1914,28 @@
           </div>
           <div class="setting-sub">${esc(st.description || "")}</div>
           ${paramsHtml ? `<div class="pipeline-params-row">${paramsHtml}</div>` : ""}
+          ${substepsHtml}
+          ${renderPromptItemsHtml(boundPrompts)}
         </div>`;
-    }).join("");
+    });
+
+    const stageIdSet = new Set((state.pipelineStages || []).map((x) => x.id));
+    const standalonePrompts = (state.promptCatalog || []).filter((p) => !stageIdSet.has(p.stage_id));
+    if (standalonePrompts.length) {
+      stageCards.push(`
+        <div class="pipeline-stage-card" data-stage-card="workspace_analyze">
+          <div class="pipeline-stage-head">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <strong>前置辅助：工程需求理解与约束提炼</strong>
+              <span class="badge mono">workspace_analyze</span>
+            </div>
+            <span class="badge">右侧面板按需触发</span>
+          </div>
+          ${renderPromptItemsHtml(standalonePrompts)}
+        </div>`);
+    }
+
+    box.innerHTML = stageCards.join("");
 
     box.querySelectorAll("[data-stage-enable]").forEach((chk) => {
       chk.addEventListener("change", () => {
@@ -2005,87 +1966,59 @@
         item.params[pk] = inp.type === "checkbox" ? inp.checked : (inp.type === "number" ? Number(inp.value || 1) : inp.value);
       });
     });
-  }
-
-  function renderPromptsSettings() {
-    const box = $("prompts-editor-list");
-    if (!box) return;
-    box.innerHTML = (state.promptCatalog || []).map((p) => `
-      <div class="prompt-card" data-prompt-card="${esc(p.key)}">
-        <div class="pipeline-stage-head">
-          <div>
-            <strong>${esc(p.title)}</strong>
-            <div class="setting-sub">${esc(p.usage || "")}</div>
-          </div>
-          <span class="badge mono" title="可用模板变量">${esc(p.placeholders || "")}</span>
-        </div>
-        <textarea class="input-clean" rows="4" data-prompt-input="${esc(p.key)}">${esc(p.value || "")}</textarea>
-      </div>`).join("");
+    box.querySelectorAll("[data-stage-sub]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const [sid, subId] = chk.dataset.stageSub.split(":");
+        const item = state.pipelineStages.find((x) => x.id === sid);
+        const sub = item && (item.substeps || []).find((s) => s.id === subId);
+        if (sub) sub.enabled = chk.checked;
+      });
+    });
+    box.querySelectorAll("[data-prompt-input]").forEach((ta) => {
+      ta.addEventListener("input", () => {
+        const k = ta.dataset.promptInput;
+        state.prompts[k] = ta.value;
+        const cat = (state.promptCatalog || []).find((p) => p.key === k);
+        if (cat) cat.value = ta.value;
+      });
+    });
   }
 
   if ($("btn-pipeline-save")) {
     $("btn-pipeline-save").addEventListener("click", async () => {
+      const updates = {};
+      document.querySelectorAll("[data-prompt-input]").forEach((el) => {
+        updates[el.dataset.promptInput] = el.value;
+      });
       try {
-        const res = await api("/api/harness/pipeline", {
-          method: "POST",
-          body: JSON.stringify({ pipeline: state.pipelineStages }),
-        });
-        state.pipelineStages = res.pipeline || state.pipelineStages;
+        const [pipeRes, promptRes] = await Promise.all([
+          api("/api/harness/pipeline", { method: "POST", body: JSON.stringify({ pipeline: state.pipelineStages }) }),
+          api("/api/harness/prompts", { method: "POST", body: JSON.stringify({ prompts: updates }) }),
+        ]);
+        state.pipelineStages = pipeRes.pipeline || state.pipelineStages;
+        state.prompts = promptRes.prompts || state.prompts;
+        state.promptCatalog = promptRes.prompt_catalog || state.promptCatalog;
         renderPipelineSettings();
-        showToast("已保存 Harness 业务流程编排");
+        showToast("已保存流程编排与对应提示词");
       } catch (err) {
-        showToast(`保存流程失败：${err.message}`, true);
+        showToast(`保存失败：${err.message}`, true);
       }
     });
   }
   if ($("btn-pipeline-reset")) {
     $("btn-pipeline-reset").addEventListener("click", async () => {
       try {
-        const res = await api("/api/harness/pipeline", { method: "POST", body: JSON.stringify({ reset: true }) });
-        state.pipelineStages = res.pipeline || [];
+        const [pipeRes, promptRes] = await Promise.all([
+          api("/api/harness/pipeline", { method: "POST", body: JSON.stringify({ reset: true }) }),
+          api("/api/harness/prompts", { method: "POST", body: JSON.stringify({ reset: true }) }),
+        ]);
+        state.pipelineStages = pipeRes.pipeline || [];
+        state.prompts = promptRes.prompts || {};
+        state.promptCatalog = promptRes.prompt_catalog || [];
         renderPipelineSettings();
-        showToast("已恢复默认流程编排");
+        showToast("已全部恢复默认流程与提示词");
       } catch (err) {
-        showToast(`重置失败：${err.message}`, true);
-      }
-    });
-  }
-  if ($("btn-prompts-save")) {
-    $("btn-prompts-save").addEventListener("click", async () => {
-      const updates = {};
-      document.querySelectorAll("[data-prompt-input]").forEach((el) => {
-        updates[el.dataset.promptInput] = el.value;
-      });
-      try {
-        const res = await api("/api/harness/prompts", {
-          method: "POST",
-          body: JSON.stringify({ prompts: updates }),
-        });
-        state.prompts = res.prompts || state.prompts;
-        state.promptCatalog = res.prompt_catalog || state.promptCatalog;
-        if ($("req-system-prompt") && state.prompts.workspace_analyze) {
-          $("req-system-prompt").value = state.prompts.workspace_analyze;
-        }
-        renderPromptsSettings();
-        showToast("已保存全量 Harness 提示词");
-      } catch (err) {
-        showToast(`保存提示词失败：${err.message}`, true);
-      }
-    });
-  }
-  if ($("btn-prompts-reset")) {
-    $("btn-prompts-reset").addEventListener("click", async () => {
-      try {
-        const res = await api("/api/harness/prompts", { method: "POST", body: JSON.stringify({ reset: true }) });
-        state.prompts = res.prompts || {};
-        state.promptCatalog = res.prompt_catalog || [];
-        if ($("req-system-prompt") && state.prompts.workspace_analyze) {
-          $("req-system-prompt").value = state.prompts.workspace_analyze;
-        }
-        renderPromptsSettings();
-        showToast("已恢复全部默认提示词");
-      } catch (err) {
-        showToast(`恢复失败：${err.message}`, true);
+        showToast(`恢复默认失败：${err.message}`, true);
       }
     });
   }
@@ -2145,7 +2078,6 @@
   }, 5000);
 
   loadOverview();
-  loadAlgos();
   loadAgents();
   loadHarnessConfig();
   loadTelemetryConfig();

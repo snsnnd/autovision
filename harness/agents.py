@@ -259,11 +259,13 @@ class PiAgent:
         bundle_path: str | Path | None = None,
         provider: str | None = None,
         model: str | None = None,
+        models_cycle: str | None = None,
         api_key: str | None = None,
         thinking: str = "low",
         offline: bool = False,
         tools: str = "read",
         exclude_tools: str | None = None,
+        no_builtin_tools: bool = False,
         agent_dir: str | None = None,
         session_dir: str | Path | None = None,
         session_id: str | None = None,
@@ -274,18 +276,24 @@ class PiAgent:
         enable_extensions: bool = True,
         extension_paths: list[str] | str | None = None,
         no_context_files: bool = False,
+        no_prompt_templates: bool = False,
+        verbose: bool = False,
+        http_proxy: str | None = None,
         system_prompt: str | None = None,
         append_system_prompt: str | None = None,
+        **_: Any,
     ) -> None:
         resolved = resolve_pi_bundle(bundle_path)
         self.bundle_path = Path(bundle_path) if bundle_path else (resolved or DEFAULT_PI_BUNDLE)
         self.provider = provider or None
         self.model = model or None
+        self.models_cycle = models_cycle or None
         self.api_key = api_key or None
         self.thinking = thinking or "low"
         self.offline = bool(offline)
         self.tools = tools or "read"
         self.exclude_tools = exclude_tools or None
+        self.no_builtin_tools = bool(no_builtin_tools)
         self.agent_dir = agent_dir or None
         self.session_dir = str(session_dir) if session_dir else None
         self.session_id = session_id or None
@@ -299,6 +307,9 @@ class PiAgent:
         else:
             self.extension_paths = list(extension_paths or [])
         self.no_context_files = bool(no_context_files)
+        self.no_prompt_templates = bool(no_prompt_templates)
+        self.verbose = bool(verbose)
+        self.http_proxy = http_proxy or None
         self.system_prompt = system_prompt or None
         self.append_system_prompt = append_system_prompt or None
 
@@ -325,16 +336,24 @@ class PiAgent:
             cmd.extend(["--provider", self.provider])
         if self.model:
             cmd.extend(["--model", self.model])
+        if self.models_cycle:
+            cmd.extend(["--models", self.models_cycle])
         if self.api_key:
             cmd.extend(["--api-key", self.api_key])
         if self.exclude_tools:
             cmd.extend(["--exclude-tools", self.exclude_tools])
+        if self.no_builtin_tools:
+            cmd.append("--no-builtin-tools")
         if self.offline:
             cmd.append("--offline")
         if self.agent_dir:
             cmd.extend(["--agent-dir", self.agent_dir])
         if self.no_context_files:
             cmd.append("--no-context-files")
+        if self.no_prompt_templates:
+            cmd.append("--no-prompt-templates")
+        if self.verbose:
+            cmd.append("--verbose")
         if not self.enable_mcp:
             cmd.append("--no-mcp")
 
@@ -385,6 +404,9 @@ class PiAgent:
         env = os.environ.copy()
         env.setdefault("VISIONCLI_ROOT", str(cwd))
         env.setdefault("VISIONCLI_PYTHON", sys.executable)
+        if self.http_proxy:
+            env["HTTP_PROXY"] = self.http_proxy
+            env["HTTPS_PROXY"] = self.http_proxy
 
         started = time.monotonic()
         proc = subprocess.Popen(
@@ -657,11 +679,21 @@ def _read_pi_native(agent_dir: str | None = None) -> dict[str, Any]:
                 auth_providers = [str(k) for k, v in araw.items() if v]
         except Exception:
             pass
+    settings_file = adir / "settings.json"
+    native_settings: dict[str, Any] = {}
+    if settings_file.is_file():
+        try:
+            sraw = json.loads(settings_file.read_text(encoding="utf-8"))
+            if isinstance(sraw, dict):
+                native_settings = sraw
+        except Exception:
+            pass
     return {
         "agent_dir": str(adir),
         "providers": providers,
         "models": model_choices,
         "auth_providers": auth_providers,
+        "settings": native_settings,
     }
 
 
@@ -677,6 +709,9 @@ def inspect_agents(state_dir: Path | None = None, *, include_legacy: bool = Fals
     resolved_bundle = resolve_pi_bundle(pi_safe_saved.get("bundle_path") or None)
     pi_bundle_ok = bool(resolved_bundle and resolved_bundle.is_file())
     pi_native = _read_pi_native(pi_safe_saved.get("agent_dir") or None)
+    ns = pi_native.get("settings") or {}
+    comp = ns.get("compaction") if isinstance(ns.get("compaction"), dict) else {}
+    retry_cfg = ns.get("retry") if isinstance(ns.get("retry"), dict) else {}
     ext_ready = (HARNESS_DIR / ".pi" / "extensions" / "vision_cli.ts").is_file()
     skill_ready = (HARNESS_DIR / "skills" / "vcli" / "SKILL.md").is_file()
 
@@ -694,57 +729,76 @@ def inspect_agents(state_dir: Path | None = None, *, include_legacy: bool = Fals
                 "vision_extension": ext_ready,
                 "vision_skills": skill_ready,
                 "providers": pi_native["providers"],
+                "models": pi_native["models"],
                 "auth_ready": bool(pi_native["auth_providers"] or pi_has_saved_key),
                 "auth_providers": pi_native["auth_providers"],
+                "settings_loaded": bool(ns),
             },
             "saved_overrides": pi_safe_saved,
             "fields": [
+                # --- 模型与推理 ---
                 {
                     "key": "provider",
+                    "group": "模型与推理",
                     "label": "模型服务商 (--provider)",
                     "type": "combobox",
                     "options": pi_native["providers"] or ["deepseek", "anthropic", "openai"],
-                    "native_default": "",
+                    "native_default": str(ns.get("defaultProvider") or ""),
                     "value": pi_safe_saved.get("provider", ""),
                     "placeholder": "如 deepseek / anthropic",
                 },
                 {
                     "key": "model",
-                    "label": "模型 (--model)",
+                    "group": "模型与推理",
+                    "label": "默认模型 (--model)",
                     "type": "combobox",
                     "options": pi_native["models"],
-                    "native_default": (pi_native["models"][0] if pi_native["models"] else ""),
+                    "native_default": str(ns.get("defaultModel") or (pi_native["models"][0] if pi_native["models"] else "")),
                     "value": pi_safe_saved.get("model", ""),
                     "placeholder": "如 deepseek/deepseek-flash",
                     "quick_bar": True,
                 },
                 {
+                    "key": "models_cycle",
+                    "group": "模型与推理",
+                    "label": "可切换模型列表 (--models / enabledModels)",
+                    "type": "text",
+                    "native_default": ",".join(ns.get("enabledModels") or []) if isinstance(ns.get("enabledModels"), list) else "",
+                    "value": pi_safe_saved.get("models_cycle", ""),
+                    "placeholder": "可选，逗号分隔，如 deepseek/*,*sonnet*",
+                },
+                {
+                    "key": "thinking",
+                    "group": "模型与推理",
+                    "label": "思考深度 (--thinking)",
+                    "type": "select",
+                    "options": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+                    "native_default": str(ns.get("defaultThinkingLevel") or "low"),
+                    "value": pi_safe_saved.get("thinking", "low"),
+                    "quick_bar": True,
+                },
+                {
                     "key": "api_key",
+                    "group": "模型与推理",
                     "label": "API Key (--api-key，仅写入不回显)",
                     "type": "password",
                     "native_default": "",
                     "value": "",
                     "placeholder": "已配置密钥（留空保持不变）" if (pi_has_saved_key or pi_native["auth_providers"]) else "输入服务商 API Key",
                 },
-                {
-                    "key": "thinking",
-                    "label": "思考深度 (--thinking)",
-                    "type": "select",
-                    "options": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-                    "native_default": "low",
-                    "value": pi_safe_saved.get("thinking", "low"),
-                    "quick_bar": True,
-                },
+                # --- 工具与扩展能力 ---
                 {
                     "key": "tools",
-                    "label": "工具白名单 (--tools)",
+                    "group": "工具与扩展能力",
+                    "label": "内置工具白名单 (--tools / defaultTools)",
                     "type": "text",
                     "native_default": "read",
                     "value": pi_safe_saved.get("tools", "read"),
-                    "placeholder": "read 或 read,bash,edit,write",
+                    "placeholder": "read 或 read,bash,powershell,edit,write,grep,find,ls",
                 },
                 {
                     "key": "exclude_tools",
+                    "group": "工具与扩展能力",
                     "label": "禁用工具黑名单 (--exclude-tools)",
                     "type": "text",
                     "native_default": "",
@@ -752,7 +806,118 @@ def inspect_agents(state_dir: Path | None = None, *, include_legacy: bool = Fals
                     "placeholder": "可选，逗号分隔",
                 },
                 {
+                    "key": "codemode_mode",
+                    "group": "工具与扩展能力",
+                    "label": "Codemode 模式 (codemode.mode)",
+                    "type": "select",
+                    "options": ["on", "only"],
+                    "native_default": str((ns.get("codemode") or {}).get("mode") or "on"),
+                    "value": pi_safe_saved.get("codemode_mode", (ns.get("codemode") or {}).get("mode", "on")),
+                },
+                {
+                    "key": "enable_skills",
+                    "group": "工具与扩展能力",
+                    "label": "自动注入 VisionCLI Skills (--skill)",
+                    "type": "boolean",
+                    "native_default": True,
+                    "value": pi_safe_saved.get("enable_skills", True),
+                },
+                {
+                    "key": "enable_extensions",
+                    "group": "工具与扩展能力",
+                    "label": "加载原生 VisionCLI Pi 扩展 (--extension)",
+                    "type": "boolean",
+                    "native_default": True,
+                    "value": pi_safe_saved.get("enable_extensions", True),
+                },
+                {
+                    "key": "enable_mcp",
+                    "group": "工具与扩展能力",
+                    "label": "启用 Pi 内置 MCP 协议 (--no-mcp 反选)",
+                    "type": "boolean",
+                    "native_default": True,
+                    "value": pi_safe_saved.get("enable_mcp", True),
+                },
+                {
+                    "key": "no_builtin_tools",
+                    "group": "工具与扩展能力",
+                    "label": "仅允许扩展工具，禁用内置文件/命令工具 (--no-builtin-tools)",
+                    "type": "boolean",
+                    "native_default": False,
+                    "value": pi_safe_saved.get("no_builtin_tools", False),
+                },
+                # --- 上下文压缩与网络重试 ---
+                {
+                    "key": "compaction_enabled",
+                    "group": "上下文压缩与网络重试",
+                    "label": "启用自动上下文压缩 (compaction.enabled)",
+                    "type": "boolean",
+                    "native_default": bool(comp.get("enabled", True)),
+                    "value": pi_safe_saved.get("compaction_enabled", comp.get("enabled", True)),
+                },
+                {
+                    "key": "compaction_reserve_tokens",
+                    "group": "上下文压缩与网络重试",
+                    "label": "压缩触发保留 Token (compaction.reserveTokens)",
+                    "type": "number",
+                    "native_default": int(comp.get("reserveTokens", 16384)),
+                    "value": pi_safe_saved.get("compaction_reserve_tokens", comp.get("reserveTokens", 16384)),
+                },
+                {
+                    "key": "retry_enabled",
+                    "group": "上下文压缩与网络重试",
+                    "label": "启用瞬断自动重试 (retry.enabled)",
+                    "type": "boolean",
+                    "native_default": bool(retry_cfg.get("enabled", True)),
+                    "value": pi_safe_saved.get("retry_enabled", retry_cfg.get("enabled", True)),
+                },
+                {
+                    "key": "retry_max_retries",
+                    "group": "上下文压缩与网络重试",
+                    "label": "最大自动重试次数 (retry.maxRetries)",
+                    "type": "number",
+                    "native_default": int(retry_cfg.get("maxRetries", 3)),
+                    "value": pi_safe_saved.get("retry_max_retries", retry_cfg.get("maxRetries", 3)),
+                },
+                {
+                    "key": "transport",
+                    "group": "上下文压缩与网络重试",
+                    "label": "流式传输协议 (transport)",
+                    "type": "select",
+                    "options": ["auto", "sse", "websocket", "websocket-cached"],
+                    "native_default": str(ns.get("transport") or "auto"),
+                    "value": pi_safe_saved.get("transport", ns.get("transport", "auto")),
+                },
+                {
+                    "key": "cache_warming",
+                    "group": "上下文压缩与网络重试",
+                    "label": "提示词缓存预热 (cacheWarming)",
+                    "type": "select",
+                    "options": ["idle", "streaming", "off"],
+                    "native_default": str(ns.get("cacheWarming") or "idle"),
+                    "value": pi_safe_saved.get("cache_warming", ns.get("cacheWarming", "idle")),
+                },
+                {
+                    "key": "http_proxy",
+                    "group": "上下文压缩与网络重试",
+                    "label": "HTTP 代理地址 (httpProxy / HTTP_PROXY)",
+                    "type": "text",
+                    "native_default": str(ns.get("httpProxy") or ""),
+                    "value": pi_safe_saved.get("http_proxy", ns.get("httpProxy", "")),
+                    "placeholder": "可选，如 http://127.0.0.1:7890",
+                },
+                {
+                    "key": "offline",
+                    "group": "上下文压缩与网络重试",
+                    "label": "离线模式禁网 (--offline)",
+                    "type": "boolean",
+                    "native_default": False,
+                    "value": pi_safe_saved.get("offline", False),
+                },
+                # --- 会话、路径与提示词 ---
+                {
                     "key": "session_mode",
+                    "group": "会话、路径与提示词",
                     "label": "会话模式 (--session-dir / --no-session)",
                     "type": "select",
                     "options": ["ephemeral", "project"],
@@ -761,6 +926,7 @@ def inspect_agents(state_dir: Path | None = None, *, include_legacy: bool = Fals
                 },
                 {
                     "key": "timeout_s",
+                    "group": "会话、路径与提示词",
                     "label": "单轮执行超时 (秒)",
                     "type": "number",
                     "native_default": 180,
@@ -768,6 +934,7 @@ def inspect_agents(state_dir: Path | None = None, *, include_legacy: bool = Fals
                 },
                 {
                     "key": "bundle_path",
+                    "group": "会话、路径与提示词",
                     "label": "Pi 内核入口 (桌面打包路径)",
                     "type": "text",
                     "native_default": str(resolved_bundle or DEFAULT_PI_BUNDLE),
@@ -775,48 +942,47 @@ def inspect_agents(state_dir: Path | None = None, *, include_legacy: bool = Fals
                 },
                 {
                     "key": "agent_dir",
+                    "group": "会话、路径与提示词",
                     "label": "Pi 配置目录 (--agent-dir)",
                     "type": "text",
                     "native_default": pi_native["agent_dir"],
                     "value": pi_safe_saved.get("agent_dir", ""),
                 },
                 {
-                    "key": "enable_skills",
-                    "label": "自动注入 VisionCLI Skills (--skill)",
+                    "key": "images_auto_resize",
+                    "group": "会话、路径与提示词",
+                    "label": "发送模型前自动缩放超大图 (images.autoResize)",
                     "type": "boolean",
-                    "native_default": True,
-                    "value": pi_safe_saved.get("enable_skills", True),
-                },
-                {
-                    "key": "enable_extensions",
-                    "label": "加载原生 VisionCLI Pi 扩展 (--extension)",
-                    "type": "boolean",
-                    "native_default": True,
-                    "value": pi_safe_saved.get("enable_extensions", True),
-                },
-                {
-                    "key": "enable_mcp",
-                    "label": "启用 Pi 内置 MCP 协议",
-                    "type": "boolean",
-                    "native_default": True,
-                    "value": pi_safe_saved.get("enable_mcp", True),
-                },
-                {
-                    "key": "offline",
-                    "label": "离线模式禁网 (--offline)",
-                    "type": "boolean",
-                    "native_default": False,
-                    "value": pi_safe_saved.get("offline", False),
+                    "native_default": bool((ns.get("images") or {}).get("autoResize", True)),
+                    "value": pi_safe_saved.get("images_auto_resize", (ns.get("images") or {}).get("autoResize", True)),
                 },
                 {
                     "key": "no_context_files",
+                    "group": "会话、路径与提示词",
                     "label": "忽略项目 AGENTS/CLAUDE 上下文 (--no-context-files)",
                     "type": "boolean",
                     "native_default": False,
                     "value": pi_safe_saved.get("no_context_files", False),
                 },
                 {
+                    "key": "no_prompt_templates",
+                    "group": "会话、路径与提示词",
+                    "label": "禁用原生 Prompt 模板扫描 (--no-prompt-templates)",
+                    "type": "boolean",
+                    "native_default": False,
+                    "value": pi_safe_saved.get("no_prompt_templates", False),
+                },
+                {
+                    "key": "verbose",
+                    "group": "会话、路径与提示词",
+                    "label": "详细启动日志 (--verbose)",
+                    "type": "boolean",
+                    "native_default": False,
+                    "value": pi_safe_saved.get("verbose", False),
+                },
+                {
                     "key": "system_prompt",
+                    "group": "会话、路径与提示词",
                     "label": "覆盖主系统提示词 (--system-prompt)",
                     "type": "textarea",
                     "native_default": "",
@@ -824,6 +990,7 @@ def inspect_agents(state_dir: Path | None = None, *, include_legacy: bool = Fals
                 },
                 {
                     "key": "append_system_prompt",
+                    "group": "会话、路径与提示词",
                     "label": "附加系统提示词 (--append-system-prompt)",
                     "type": "textarea",
                     "native_default": "",
@@ -887,11 +1054,12 @@ def save_agent_configs(
 
     native_synced = False
     if sync_native and agent_id == "pi":
+        adir = _pi_agent_dir(cleaned.get("agent_dir") or None)
+        adir.mkdir(parents=True, exist_ok=True)
         prov = str(cleaned.get("provider") or "").strip()
         key_val = str(cleaned.get("api_key") or "").strip()
         if prov and key_val:
-            auth_path = _pi_agent_dir(cleaned.get("agent_dir") or None) / "auth.json"
-            auth_path.parent.mkdir(parents=True, exist_ok=True)
+            auth_path = adir / "auth.json"
             auth_data: dict[str, Any] = {}
             if auth_path.is_file():
                 try:
@@ -902,6 +1070,58 @@ def save_agent_configs(
                 auth_data[prov] = {"type": "api_key", "key": key_val}
                 auth_path.write_text(json.dumps(auth_data, ensure_ascii=False, indent=2), encoding="utf-8")
                 native_synced = True
+
+        # Sync Pi settings.json knobs cleanly without clobbering unrelated settings
+        settings_path = adir / "settings.json"
+        sdata: dict[str, Any] = {}
+        if settings_path.is_file():
+            try:
+                loaded_s = json.loads(settings_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_s, dict):
+                    sdata = loaded_s
+            except Exception:
+                sdata = {}
+        if prov:
+            sdata["defaultProvider"] = prov
+        if str(cleaned.get("model") or "").strip():
+            sdata["defaultModel"] = str(cleaned["model"]).strip()
+        if str(cleaned.get("thinking") or "").strip():
+            sdata["defaultThinkingLevel"] = str(cleaned["thinking"]).strip()
+        if str(cleaned.get("models_cycle") or "").strip():
+            sdata["enabledModels"] = [x.strip() for x in str(cleaned["models_cycle"]).split(",") if x.strip()]
+        if "compaction_enabled" in cleaned or "compaction_reserve_tokens" in cleaned:
+            comp_obj = dict(sdata.get("compaction") or {})
+            if "compaction_enabled" in cleaned:
+                comp_obj["enabled"] = bool(cleaned["compaction_enabled"])
+            if "compaction_reserve_tokens" in cleaned and int(cleaned["compaction_reserve_tokens"] or 0) > 0:
+                comp_obj["reserveTokens"] = int(cleaned["compaction_reserve_tokens"])
+            sdata["compaction"] = comp_obj
+        if "retry_enabled" in cleaned or "retry_max_retries" in cleaned:
+            retry_obj = dict(sdata.get("retry") or {})
+            if "retry_enabled" in cleaned:
+                retry_obj["enabled"] = bool(cleaned["retry_enabled"])
+            if "retry_max_retries" in cleaned:
+                retry_obj["maxRetries"] = max(0, int(cleaned["retry_max_retries"] or 0))
+            sdata["retry"] = retry_obj
+        if str(cleaned.get("transport") or "").strip():
+            sdata["transport"] = str(cleaned["transport"]).strip()
+        if str(cleaned.get("cache_warming") or "").strip():
+            sdata["cacheWarming"] = str(cleaned["cache_warming"]).strip()
+        if "http_proxy" in cleaned:
+            if str(cleaned.get("http_proxy") or "").strip():
+                sdata["httpProxy"] = str(cleaned["http_proxy"]).strip()
+            else:
+                sdata.pop("httpProxy", None)
+        if "codemode_mode" in cleaned:
+            cm_obj = dict(sdata.get("codemode") or {})
+            cm_obj["mode"] = str(cleaned["codemode_mode"] or "on")
+            sdata["codemode"] = cm_obj
+        if "images_auto_resize" in cleaned:
+            img_obj = dict(sdata.get("images") or {})
+            img_obj["autoResize"] = bool(cleaned["images_auto_resize"])
+            sdata["images"] = img_obj
+        settings_path.write_text(json.dumps(sdata, ensure_ascii=False, indent=2), encoding="utf-8")
+        native_synced = True
 
     return {"ok": True, "native_synced": native_synced, **inspect_agents(state_dir)}
 

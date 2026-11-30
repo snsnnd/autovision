@@ -75,6 +75,8 @@ class ParameterOptimizer:
         on_event: Callable[[dict[str, Any]], None] | None = None,
         prompt_template: str | None = None,
         max_trials_override: int | None = None,
+        enable_grid_search: bool = True,
+        enable_agent_tune: bool = True,
     ) -> None:
         self.executor = executor
         self.evaluator = evaluator
@@ -84,6 +86,8 @@ class ParameterOptimizer:
         self.on_event = on_event
         self.prompt_template = prompt_template or DEFAULT_OPTIMIZER_PROMPT
         self.max_trials_override = max_trials_override
+        self.enable_grid_search = bool(enable_grid_search)
+        self.enable_agent_tune = bool(enable_agent_tune)
 
     def optimize(
         self,
@@ -122,7 +126,7 @@ class ParameterOptimizer:
             if p.candidates
         ]
         candidate_dicts: list[tuple[str, dict[str, str]]] = []
-        if resolved_params:
+        if self.enable_grid_search and resolved_params:
             keys = [k for k, _ in resolved_params]
             for combo in itertools.product(*(vals for _, vals in resolved_params)):
                 candidate_dicts.append(("grid", dict(zip(keys, combo))))
@@ -141,7 +145,7 @@ class ParameterOptimizer:
                     break
 
         # 2. Agent-guided fallback rounds if grid didn't pass and agent is available
-        while not best_eval.passed and self.agent is not None and trial_idx < eff_max_rounds:
+        while self.enable_agent_tune and not best_eval.passed and self.agent is not None and trial_idx < eff_max_rounds:
             trial_idx += 1
             proposed = self._ask_agent_params(spec, best_eval, trials, aliases)
             if not proposed:

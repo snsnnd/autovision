@@ -32,11 +32,7 @@
         </button>
         <button type="button" class="rail-action-btn" id="btn-nav-diagnose">
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.3"/><path d="M8 4.8v3.4l2.2 1.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
-          <span>监控与四段式诊断</span>
-        </button>
-        <button type="button" class="rail-action-btn" id="btn-nav-algos">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="9" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.3"/></svg>
-          <span>组件库总览（Com_dll）</span>
+          <span>监控配置与诊断</span>
         </button>
       </div>
 
@@ -142,7 +138,6 @@
                     <button type="button" class="pill-btn" id="btn-toggle-adv" title="设置目标工程名、参考工程及软约束">
                       <span>+ 配置工程</span>
                     </button>
-                    <span class="badge mono" id="badge-pi-engine" title="底层规划智能体固定为 Pi（随桌面端发布）">引擎: Pi</span>
                     <select id="select-agent-model" class="inline-select" title="Pi 模型（读取 ~/.pi/agent/models-store.json）"></select>
                     <select id="select-agent-effort" class="inline-select" title="Pi 思考深度 (--thinking)"></select>
                     <select id="select-mode" class="inline-select" title="执行模式">
@@ -224,13 +219,12 @@
           <div class="right-top-bar">
             <div class="search-pill">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-              <input type="text" id="right-search" placeholder="筛选算法、组件、探针或关键字..." />
+              <input type="text" id="right-search" placeholder="筛选探针、历史改动或日志..." />
             </div>
             <div class="right-tabs" id="right-menu">
               <button type="button" class="rtab active" data-panel="requirements">需求与改动</button>
               <button type="button" class="rtab" data-panel="monitor">监控诊断</button>
               <button type="button" class="rtab" data-panel="review">复核固化</button>
-              <button type="button" class="rtab" data-panel="algos">组件库</button>
             </div>
           </div>
 
@@ -238,15 +232,9 @@
             <!-- Tab 1: 需求与改动（真实 System Prompt 生成 + 人工改写 + 热重载感知） -->
             <div class="panel-view active" id="panel-requirements">
               <div class="panel-toolbar" style="flex-wrap:wrap;gap:6px;">
-                <button type="button" class="btn-dark" id="btn-ai-analyze" title="注入系统提示词，由当前选中的底层 Agent 真正分析工程生成需求与约束">AI 提炼理解与约束</button>
-                <button type="button" class="btn-soft" id="btn-toggle-sysprompt">系统提示词</button>
+                <button type="button" class="btn-dark" id="btn-ai-analyze" title="注入系统提示词，由 Pi 分析当前工程并生成需求与约束">AI 提炼理解与约束</button>
                 <button type="button" class="btn-soft" id="btn-confirm-requirements" title="保存确认后驱动下一阶段">确认进下一阶段</button>
                 <button type="button" class="btn-soft" id="btn-save-workspace">保存</button>
-                <button type="button" class="btn-soft" id="btn-export-share" title="按需弹窗生成并导出 PROJECT_BRIEF 与共享包">导出简报</button>
-              </div>
-              <div id="sysprompt-box" class="card hidden" style="margin-bottom:10px;">
-                <h4>AI 分析系统提示词（System Prompt，可调整后重新提炼）</h4>
-                <textarea id="req-system-prompt" rows="4" class="input-clean req-textarea"></textarea>
               </div>
               <div id="hot-reload-banner" class="card hot-reload-card hidden">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -278,11 +266,10 @@
               </div>
             </div>
 
-            <!-- Tab 3: 监控诊断 -->
+            <!-- Tab 2: 监控诊断 -->
             <div class="panel-view" id="panel-monitor">
               <div class="panel-toolbar">
                 <label class="chk"><input type="checkbox" id="chk-diag-live" checked /> 探测在线 WebApi</label>
-                <button type="button" class="btn-soft" id="btn-run-diagnose">运行四段式诊断</button>
               </div>
               <div class="card" style="margin-bottom:10px;">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
@@ -310,24 +297,6 @@
                 <div class="empty-note">启动闭环或完成在线试调后，可在此查看软约束报告、样本快照并拍板固化参数。</div>
               </div>
             </div>
-
-            <!-- Tab 4: 全量组件库（19 个 DLL） -->
-            <div class="panel-view" id="panel-algos">
-              <div class="panel-toolbar">
-                <select id="algo-lib-filter" class="input-clean flex-1"></select>
-                <span class="mono muted" id="algos-count">0</span>
-              </div>
-              <div class="cat-pills" id="algo-cat-pills">
-                <button type="button" class="cat-pill active" data-cat="">全部</button>
-                <button type="button" class="cat-pill" data-cat="locate">定位</button>
-                <button type="button" class="cat-pill" data-cat="measure">测量</button>
-                <button type="button" class="cat-pill" data-cat="inspect">检测识别</button>
-                <button type="button" class="cat-pill" data-cat="preprocess">预处理</button>
-                <button type="button" class="cat-pill" data-cat="flow">相机/通讯</button>
-                <button type="button" class="cat-pill" data-cat="script">脚本/AI</button>
-              </div>
-              <div id="algos-list" class="panel-stack"></div>
-            </div>
           </div>
         </aside>
       </div>
@@ -343,8 +312,7 @@
         <button type="button" class="snav-item" data-stab="locations">MVP 位置管理</button>
         <button type="button" class="snav-item" data-stab="appearance">外观主题</button>
         <button type="button" class="snav-item" data-stab="agents">Pi 智能体</button>
-        <button type="button" class="snav-item" data-stab="pipeline">流程编排</button>
-        <button type="button" class="snav-item" data-stab="prompts">提示词管理</button>
+        <button type="button" class="snav-item" data-stab="pipeline">流程与提示词</button>
       </aside>
       <div class="settings-main">
         <div class="settings-head">
@@ -411,13 +379,13 @@
           </div>
 
           <div class="stab-pane" id="stab-agents">
-            <div class="setting-label">Pi 智能体全量能力配置</div>
-            <div class="setting-sub" style="margin-bottom:10px;">底层已固定为 Pi（随桌面版打包发布），自动读取本机 <code>~/.pi/agent/models-store.json</code> 与鉴权状态，全部原生参数均可配置。</div>
+            <div class="setting-label">Pi 智能体全量能力与原生配置</div>
+            <div class="setting-sub" style="margin-bottom:10px;">底层固定为 Pi（随桌面版打包发布），自动读取本机 <code>~/.pi/agent/</code> 下 <code>models-store.json</code>、<code>auth.json</code> 与 <code>settings.json</code>，支持按分组配置并同步写回原生配置。</div>
             <div id="agent-native-summary" class="card" style="margin-bottom:12px;"></div>
             <form id="agent-config-form" class="panel-stack">
-              <div id="agent-fields-container" class="agent-fields-grid"></div>
+              <div id="agent-fields-container" class="panel-stack"></div>
               <div class="panel-toolbar" style="margin-top:8px;">
-                <label class="chk"><input type="checkbox" id="chk-sync-native" /> 同时将 API Key 同步写入 ~/.pi/agent/auth.json</label>
+                <label class="chk"><input type="checkbox" id="chk-sync-native" /> 同步写回原生 ~/.pi/agent/settings.json 与 auth.json</label>
                 <button type="submit" class="btn-dark">保存 Pi 配置</button>
               </div>
             </form>
@@ -426,43 +394,18 @@
           <div class="stab-pane" id="stab-pipeline">
             <div class="panel-toolbar">
               <div>
-                <div class="setting-label" style="margin-bottom:2px;">Harness 模块化业务循环编排</div>
-                <div class="setting-sub">按需启停阶段、调整执行顺序并修改阶段参数，配置持久化保存并在下一次闭环立即生效。</div>
+                <div class="setting-label" style="margin-bottom:2px;">Harness 流程编排与提示词注入</div>
+                <div class="setting-sub">调整阶段顺序、启停阶段与内部子步骤，并在每个阶段卡片内直接查看和修改该环节注入给 Pi 的提示词。</div>
               </div>
               <div style="display:flex;gap:6px;flex-shrink:0;">
-                <button type="button" class="btn-soft" id="btn-pipeline-reset">恢复默认</button>
-                <button type="button" class="btn-dark" id="btn-pipeline-save">保存流程编排</button>
+                <button type="button" class="btn-soft" id="btn-pipeline-reset">全部恢复默认</button>
+                <button type="button" class="btn-dark" id="btn-pipeline-save">保存流程与提示词</button>
               </div>
             </div>
             <div id="pipeline-stages-list" class="panel-stack"></div>
           </div>
-
-          <div class="stab-pane" id="stab-prompts">
-            <div class="panel-toolbar">
-              <div>
-                <div class="setting-label" style="margin-bottom:2px;">Harness 全量内置提示词自由编辑</div>
-                <div class="setting-sub">集中管理蓝图规划、修复反馈、参数试调、需求提炼与 Pi 全局附加提示词，支持保留占位符变量。</div>
-              </div>
-              <div style="display:flex;gap:6px;flex-shrink:0;">
-                <button type="button" class="btn-soft" id="btn-prompts-reset">全部恢复默认</button>
-                <button type="button" class="btn-dark" id="btn-prompts-save">保存全部提示词</button>
-              </div>
-            </div>
-            <div id="prompts-editor-list" class="panel-stack"></div>
-          </div>
         </div>
       </div>
-    </div>
-  </div>
-
-  <!-- 算法参数详情弹窗 -->
-  <div class="modal-backdrop hidden" id="algo-modal">
-    <div class="algo-dialog">
-      <div class="settings-head">
-        <strong id="algo-modal-title">算法详情</strong>
-        <button type="button" class="icon-btn" id="btn-close-algo">✕</button>
-      </div>
-      <div class="settings-body" id="algo-modal-body"></div>
     </div>
   </div>
 

@@ -49,38 +49,48 @@ DEFAULT_PI_APPEND_PROMPT = (
 PROMPT_DEFINITIONS: list[dict[str, str]] = [
     {
         "key": "blueprint_system",
-        "title": "1. 蓝图规划与搭建主提示词 (Loop Plan)",
-        "usage": "驱动 Pi 生成 MVPlatform 工程结构蓝图 JSON 的核心系统指令。",
+        "stage_id": "plan_build",
+        "injection_point": "注入时机：[方案规划与自动搭建] 每轮向 Pi 发送蓝图生成请求时的主提示词头部",
+        "title": "蓝图规划与搭建主提示词 (Loop Plan)",
+        "usage": "驱动 Pi 生成 MVPlatform 工程结构蓝图 JSON 的核心指令。",
         "placeholders": "{iteration}, {project}, {overwrite}, {goal}, {topics}",
         "default": DEFAULT_BLUEPRINT_PROMPT,
     },
     {
         "key": "repair_feedback",
-        "title": "2. 校验/对比/在线失败修复提示词 (Loop Repair)",
-        "usage": "当静态校验、结构对比或在线评估失败后，把失败信息反馈给 Pi 修复蓝图。",
+        "stage_id": "plan_build",
+        "injection_point": "注入时机：[方案规划与自动搭建] 静态编译、结构对比或在线验收失败，回注下一轮修复时拼接",
+        "title": "校验/对比/在线失败修复提示词 (Loop Repair)",
+        "usage": "把失败阶段、错误摘要与诊断详情打包喂给 Pi 修复蓝图。",
         "placeholders": "{stage}, {error}, {details}",
         "default": DEFAULT_REPAIR_PROMPT,
     },
     {
+        "key": "pi_append_system",
+        "stage_id": "plan_build",
+        "injection_point": "注入时机：每次拉起 Pi CLI 时通过 --append-system-prompt 参数全局追加",
+        "title": "Pi 运行时全局附加提示词 (--append-system-prompt)",
+        "usage": "统一约束 Pi 对真实磁盘 XML 与 VisionCLI 参数范围的遵守。",
+        "placeholders": "（全局生效）",
+        "default": DEFAULT_PI_APPEND_PROMPT,
+    },
+    {
         "key": "optimizer_tune",
-        "title": "3. 算子参数自适应试调提示词 (Optimizer)",
-        "usage": "在参数优化模块中指导 Pi 基于历史试验结果推荐下一组候选阈值。",
+        "stage_id": "optimize",
+        "injection_point": "注入时机：[算子参数自适应优化] 候选网格未达标后，向 Pi 请求推荐参数组合时使用",
+        "title": "算子参数自适应试调提示词 (Optimizer)",
+        "usage": "指导 Pi 根据历史试验通过率与失败样本推荐下一组候选阈值。",
         "placeholders": "{tunable}, {best_eval}, {trials}",
         "default": DEFAULT_OPTIMIZER_PROMPT,
     },
     {
         "key": "workspace_analyze",
-        "title": "4. 工程需求理解与约束提炼提示词 (AI Analyze)",
-        "usage": "在右侧「需求与改动」点击「AI 提炼理解与约束」时使用的系统提示词。",
+        "stage_id": "workspace_analyze",
+        "injection_point": "注入时机：右侧「需求与改动」点击「AI 提炼理解与约束」时注入 Pi 的 [System Instructions]",
+        "title": "工程需求理解与约束提炼提示词 (AI Analyze)",
+        "usage": "控制 AI 如何从工程 XML 提炼通俗需求说明与 LinkAttr/阈值约束。",
         "placeholders": "（自动附带工程结构 JSON）",
         "default": DEFAULT_ANALYZE_SYSTEM_PROMPT,
-    },
-    {
-        "key": "pi_append_system",
-        "title": "5. Pi 运行时全局附加提示词 (--append-system-prompt)",
-        "usage": "在 Pi 启动时统一追加的系统约束提示词。",
-        "placeholders": "（全局生效）",
-        "default": DEFAULT_PI_APPEND_PROMPT,
     },
 ]
 
@@ -88,50 +98,73 @@ DEFAULT_PIPELINE_STAGES: list[dict[str, Any]] = [
     {
         "id": "plan_build",
         "name": "方案规划与自动搭建",
-        "description": "由 Pi 结合 Skills/MCP 生成蓝图，并经自动正交排版与静态严格校验生成 XML。",
+        "description": "由 Pi 结合 Skills/Extension 生成蓝图，经正交自动布线与静态校验生成工程 XML。",
         "enabled": True,
         "locked": True,
         "params": {"max_iterations": 3, "ensure_webapi": True},
+        "substeps": [
+            {"id": "inject_skill_context", "label": "注入 VisionCLI 算法目录与参考工程上下文", "enabled": True},
+            {"id": "auto_repair_loop", "label": "失败自动回注 Repair 提示词迭代修复", "enabled": True},
+        ],
     },
     {
         "id": "compare",
         "name": "基准结构对比",
-        "description": "当指定参考工程时，比对生成工程与参考工程的节点、算子和槽位差异。",
+        "description": "当指定参考工程时，比对生成工程与参考工程的节点、算子工具、LinkAttr 与槽位差异。",
         "enabled": True,
         "locked": False,
         "params": {"require_structural_match": False},
+        "substeps": [
+            {"id": "compare_nodes_tools", "label": "比对组件实例与检测器算子工具链", "enabled": True},
+            {"id": "compare_routes_links", "label": "比对槽位路由与 LinkAttr 属性链接", "enabled": True},
+        ],
     },
     {
         "id": "verify_live",
         "name": "在线宿主采图与诊断",
-        "description": "自动拉起 MVPlatform.exe，通过 WebApi 验证组件树并抓取样本运行结果。",
+        "description": "自动拉起 MVPlatform.exe，通过 WebApi 核验组件树并运行样本评估。",
         "enabled": True,
         "locked": False,
         "params": {"window_mode": "minimized"},
+        "substeps": [
+            {"id": "verify_host_webapi", "label": "HostVerifier 核验工程归属与 WebApi 树", "enabled": True},
+            {"id": "evaluate_samples", "label": "SampleEvaluator 抓取样本帧与输出指标", "enabled": True},
+        ],
     },
     {
         "id": "optimize",
         "name": "算子参数自适应优化",
-        "description": "基于可调参数候选网格与 Pi 推理反复试验，寻找更高通过率的参数组合。",
+        "description": "结合候选参数网格试验与 Pi 智能推理反复试调，寻找更高通过率的参数组合。",
         "enabled": True,
         "locked": False,
         "params": {"max_trials": 8},
+        "substeps": [
+            {"id": "grid_search", "label": "确定性候选参数网格试调 (WriteGuard 保护)", "enabled": True},
+            {"id": "pi_guided_tune", "label": "网格未通过时由 Pi 分析样本推荐候选参数", "enabled": True},
+        ],
     },
     {
         "id": "human_review",
         "name": "软约束人工复核",
-        "description": "生成软约束报告与图像快照并暂停等待人工拍板；停用时自动进入固化。",
+        "description": "生成软约束诊断报告与图像快照并暂停等待人工拍板；停用或自动批准时直接固化。",
         "enabled": True,
         "locked": False,
         "params": {"auto_approve": False},
+        "substeps": [
+            {"id": "build_advisory", "label": "生成软约束建议报告与推荐参数包", "enabled": True},
+        ],
     },
     {
         "id": "deploy_share",
         "name": "固化部署、监控与共享打包",
-        "description": "固化写入工程 XML，生成 QApp 监控绑定与 PROJECT_BRIEF 共享包。",
+        "description": "固化写入工程 XML，生成 QApp 监控绑定与 PROJECT_BRIEF 共享交付包。",
         "enabled": True,
         "locked": False,
         "params": {"export_share": True},
+        "substeps": [
+            {"id": "persist_xml", "label": "ProjectDeployer 严格校验后写入磁盘 XML", "enabled": True},
+            {"id": "generate_monitoring", "label": "生成 monitor_profile.json 与 QApp 监控绑定", "enabled": True},
+        ],
     },
 ]
 
@@ -171,6 +204,11 @@ def load_pipeline_config(state_dir: Path) -> list[dict[str, Any]]:
                 merged["enabled"] = bool(item.get("enabled", merged["enabled"]))
             if isinstance(item.get("params"), Mapping):
                 merged["params"] = {**merged["params"], **dict(item["params"])}
+            if isinstance(item.get("substeps"), list):
+                saved_subs = {str(x.get("id")): bool(x.get("enabled", True)) for x in item["substeps"] if isinstance(x, Mapping) and x.get("id")}
+                for sub in merged.get("substeps") or []:
+                    if sub["id"] in saved_subs:
+                        sub["enabled"] = saved_subs[sub["id"]]
             result.append(merged)
         for sid, base in defaults.items():
             if sid not in seen:
@@ -207,6 +245,11 @@ def save_pipeline_config(
         merged["enabled"] = True if merged.get("locked") else bool(item.get("enabled", True))
         if isinstance(item.get("params"), Mapping):
             merged["params"] = {**merged["params"], **dict(item["params"])}
+        if isinstance(item.get("substeps"), list):
+            saved_subs = {str(x.get("id")): bool(x.get("enabled", True)) for x in item["substeps"] if isinstance(x, Mapping) and x.get("id")}
+            for sub in merged.get("substeps") or []:
+                if sub["id"] in saved_subs:
+                    sub["enabled"] = saved_subs[sub["id"]]
         clean.append(merged)
     for sid, base in defaults.items():
         if sid not in seen:

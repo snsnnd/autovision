@@ -214,6 +214,12 @@ class VisionHarnessLoop:
             for s in eff_pipeline
             if isinstance(s, Mapping) and s.get("id")
         ]
+        def _sub_enabled(stage_cfg: Mapping[str, Any], sub_id: str, default: bool = True) -> bool:
+            for item in stage_cfg.get("substeps") or []:
+                if isinstance(item, Mapping) and item.get("id") == sub_id:
+                    return bool(item.get("enabled", default))
+            return default
+
         plan_cfg = stages_by_id.get("plan_build", {})
         plan_params = dict(plan_cfg.get("params") or {})
         eff_max_iterations = (
@@ -221,9 +227,12 @@ class VisionHarnessLoop:
             if max_iterations is not None
             else int(plan_params.get("max_iterations") or 3)
         )
+        if not _sub_enabled(plan_cfg, "auto_repair_loop", True):
+            eff_max_iterations = 1
         if eff_max_iterations < 1:
             raise ValueError("max_iterations must be >= 1")
         ensure_webapi_default = bool(plan_params.get("ensure_webapi", True))
+        inject_skill_ctx = _sub_enabled(plan_cfg, "inject_skill_context", True)
 
         compare_cfg = stages_by_id.get("compare", {"enabled": True, "params": {}})
         compare_enabled = bool(compare_cfg.get("enabled", True))
@@ -233,11 +242,14 @@ class VisionHarnessLoop:
         verify_enabled = bool(verify_cfg.get("enabled", True))
         verify_params = dict(verify_cfg.get("params") or {})
         verify_window_mode = str(verify_params.get("window_mode") or "minimized")
+        verify_host_webapi = _sub_enabled(verify_cfg, "verify_host_webapi", True)
 
         opt_cfg = stages_by_id.get("optimize", {"enabled": True, "params": {}})
         opt_enabled = bool(opt_cfg.get("enabled", True))
         opt_params = dict(opt_cfg.get("params") or {})
         opt_max_trials = opt_params.get("max_trials")
+        opt_grid_enabled = _sub_enabled(opt_cfg, "grid_search", True)
+        opt_agent_enabled = _sub_enabled(opt_cfg, "pi_guided_tune", True)
 
         hr_cfg = stages_by_id.get("human_review", {"enabled": True, "params": {}})
         hr_enabled = bool(hr_cfg.get("enabled", True))
@@ -248,6 +260,7 @@ class VisionHarnessLoop:
         ds_enabled = bool(ds_cfg.get("enabled", True))
         ds_params = dict(ds_cfg.get("params") or {})
         ds_export_share = bool(ds_params.get("export_share", True))
+        ds_monitoring_enabled = _sub_enabled(ds_cfg, "generate_monitoring", True)
 
         eff_prompts = load_harness_prompts(self.cfg.state_dir)
         if prompts:
@@ -280,7 +293,11 @@ class VisionHarnessLoop:
             state_dir=self.cfg.state_dir,
         )
         mcp_argv = self._mcp_server_argv(eff_ref)
-        skill_ctx = self._collect_skill_context(eff_ref)
+        skill_ctx = (
+            self._collect_skill_context(eff_ref)
+            if inject_skill_ctx
+            else {"topics": [], "index_markdown": "", "ready_algorithms": [], "library_algorithms": [], "ready_flow_components": [], "project": None}
+        )
 
         history: list[IterationRecord] = []
         last_feedback: str | None = None
@@ -424,9 +441,12 @@ class VisionHarnessLoop:
                         cmp_out=cmp_out,
                         obs_plan=obs_plan,
                         window_mode=verify_window_mode,
+                        verify_host_webapi=verify_host_webapi,
                         optimize_enabled=opt_enabled,
                         optimize_max_trials=int(opt_max_trials) if opt_max_trials is not None else None,
                         optimize_prompt_template=opt_template,
+                        optimize_grid_enabled=opt_grid_enabled,
+                        optimize_agent_enabled=opt_agent_enabled,
                         deploy_enabled=ds_enabled,
                     )
                     eval_dict = eval_summary.as_dict() if eval_summary else None
@@ -447,7 +467,7 @@ class VisionHarnessLoop:
             if gate_failed:
                 continue
 
-            if allow_apply and obs_plan is None:
+            if allow_apply and ds_monitoring_enabled and obs_plan is None:
                 obs_plan = analyze_project_observability(self.cfg, project)
                 mon_summary = {
                     "heartbeat_attr": obs_plan["monitor_profile"].get("heartbeat_attr"),
@@ -535,9 +555,12 @@ class VisionHarnessLoop:
         cmp_out: Mapping[str, Any] | None,
         obs_plan: Mapping[str, Any] | None,
         window_mode: str = "minimized",
+        verify_host_webapi: bool = True,
         optimize_enabled: bool = True,
         optimize_max_trials: int | None = None,
         optimize_prompt_template: str | None = None,
+        optimize_grid_enabled: bool = True,
+        optimize_agent_enabled: bool = True,
         deploy_enabled: bool = True,
     ) -> tuple[
         bool,
@@ -561,10 +584,11 @@ class VisionHarnessLoop:
         with tempfile.TemporaryDirectory(prefix="vcli_eval_") as tmp_dir:
             snap_dir = Path(tmp_dir)
             try:
-                hv = HostVerifier(exec_cli).verify(project)
-                if not hv.passed:
-                    exec_cli.run(["host", "stop", "--discard"], timeout_s=20.0)
-                    return False, None, None, None, None, "blocked", hv.summary
+                if verify_host_webapi:
+                    hv = HostVerifier(exec_cli).verify(project)
+                    if not hv.passed:
+                        exec_cli.run(["host", "stop", "--discard"], timeout_s=20.0)
+                        return False, None, None, None, None, "blocked", hv.summary
 
                 evaluator = SampleEvaluator(exec_cli, snap_dir=snap_dir)
                 baseline_eval = evaluator.evaluate(
@@ -593,6 +617,8 @@ class VisionHarnessLoop:
                         on_event=on_event,
                         prompt_template=optimize_prompt_template,
                         max_trials_override=optimize_max_trials,
+                        enable_grid_search=optimize_grid_enabled,
+                        enable_agent_tune=optimize_agent_enabled,
                     )
                     opt_res = optimizer.optimize(project, acc_spec, alias_map=alias_map)
                     best_params = dict(opt_res.best_params)

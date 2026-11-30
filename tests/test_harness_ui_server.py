@@ -230,10 +230,23 @@ class HarnessUiServerTests(unittest.TestCase):
                 loc3 = add_out["location"]
                 self.assertEqual([p["name"] for p in loc3["projects"]], ["p3_extra"])
 
-                # 4. Remove added location cleanly
+                # 4. Rename and remove locations (any location removable while >=2 exist)
+                ren_code, ren_out = self._http_post_json(f"{base}/api/locations/{loc2['loc_id']}/rename", {"name": "产线二号MVPlatform"})
+                self.assertEqual(ren_code, 200)
+                self.assertEqual(ren_out["location"]["name"], "产线二号MVPlatform")
+
                 del_req = urllib.request.Request(f"{base}/api/locations/{loc3['loc_id']}", method="DELETE")
                 with urllib.request.urlopen(del_req, timeout=10.0) as del_resp:
                     self.assertEqual(del_resp.status, 200)
+
+                # Primary location is also removable once loc2 remains
+                _, _, ov_raw = self._http_get(f"{base}/api/overview")
+                ov = json.loads(ov_raw.decode("utf-8"))
+                loc1 = next(x for x in ov["locations"] if x["name"] == "mvp_primary")
+                self.assertTrue(loc1["removable"])
+                del_primary = urllib.request.Request(f"{base}/api/locations/{loc1['loc_id']}", method="DELETE")
+                with urllib.request.urlopen(del_primary, timeout=10.0) as del_resp1:
+                    self.assertEqual(del_resp1.status, 200)
             finally:
                 srv.stop()
 
@@ -265,7 +278,13 @@ class HarnessUiServerTests(unittest.TestCase):
                 self.assertNotIn("cc", ag["agents"])
                 self.assertNotIn("opencode", ag["agents"])
                 pi_keys = [f["key"] for f in ag["agents"]["pi"]["fields"]]
-                for k in ("provider", "model", "api_key", "thinking", "tools", "exclude_tools", "session_mode", "enable_skills", "enable_extensions", "enable_mcp", "bundle_path", "append_system_prompt"):
+                for k in (
+                    "provider", "model", "models_cycle", "api_key", "thinking",
+                    "tools", "exclude_tools", "codemode_mode", "session_mode",
+                    "enable_skills", "enable_extensions", "enable_mcp",
+                    "compaction_enabled", "retry_max_retries", "transport",
+                    "http_proxy", "bundle_path", "append_system_prompt",
+                ):
                     self.assertIn(k, pi_keys)
 
                 # 2. Save Pi overrides cleanly into state_dir/agent_configs.json without leaking api_key
@@ -351,9 +370,16 @@ class HarnessUiServerTests(unittest.TestCase):
                 for st in updated_stages:
                     if st["id"] == "compare":
                         st["enabled"] = False
+                    if st["id"] == "plan_build":
+                        for sub in st.get("substeps") or []:
+                            if sub["id"] == "inject_skill_context":
+                                sub["enabled"] = False
                 p_code, p_out = self._http_post_json(f"{base}/api/harness/pipeline", {"pipeline": updated_stages})
                 self.assertEqual(p_code, 200)
                 self.assertFalse(next(s for s in p_out["pipeline"] if s["id"] == "compare")["enabled"])
+                pb_sub = next(s for s in p_out["pipeline"] if s["id"] == "plan_build")["substeps"]
+                self.assertFalse(next(x for x in pb_sub if x["id"] == "inject_skill_context")["enabled"])
+                self.assertTrue(all("stage_id" in x and "injection_point" in x for x in hcfg["prompt_catalog"]))
 
                 pr_code, pr_out = self._http_post_json(f"{base}/api/harness/prompts", {"prompts": {"workspace_analyze": "自定义需求提炼提示词"}})
                 self.assertEqual(pr_code, 200)

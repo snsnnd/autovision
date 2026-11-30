@@ -1712,3 +1712,56 @@ code, pre, .mono {
   font-size: 11.5px;
   line-height: 1.5;
 }
+.substeps-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.stage-prompts-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.stage-prompt-item {
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.stage-prompt-item textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 68px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.48;
+}
+.injection-pill {
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--border-blue);
+  border-radius: 5px;
+  padding: 2px 7px;
+}
+.agent-group-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-card);
+  padding: 10px 12px;
+}
+.agent-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-sec);
+  margin-bottom: 8px;
+}

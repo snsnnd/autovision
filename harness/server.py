@@ -14,7 +14,7 @@ import urllib.parse
 import uuid
 import webbrowser
 import mimetypes
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -196,6 +196,12 @@ class RunManager:
                     except Exception:
                         pass
 
+    def _sync_removable(self) -> None:
+        allow_del = len(self._locations) > 1
+        for lid, loc in list(self._locations.items()):
+            if loc.removable != allow_del:
+                self._locations[lid] = replace(loc, removable=allow_del)
+
     def _init_locations(self) -> None:
         primary = MvpLocation(
             loc_id=_make_loc_id(self.cfg.bin_dir, self.cfg.project_dir),
@@ -205,9 +211,7 @@ class RunManager:
             project_dir=str(self.cfg.project_dir),
             removable=False,
         )
-        self._locations[primary.loc_id] = primary
-        self.default_loc_id = primary.loc_id
-
+        loaded_any = False
         if self._locations_file.is_file():
             try:
                 saved = json.loads(self._locations_file.read_text(encoding="utf-8"))
@@ -220,15 +224,20 @@ class RunManager:
                         project_dir=str(item["project_dir"]),
                         removable=bool(item.get("removable", True)),
                     )
-                    if loc.loc_id != primary.loc_id:
-                        self._locations[loc.loc_id] = loc
+                    self._locations[loc.loc_id] = loc
+                    loaded_any = True
             except Exception:
-                pass
-        elif self.cfg.bin_dir.resolve() == DEFAULT_BIN_DIR.resolve():
-            # First run in real workspace: auto-discover sibling MVPlatform.exe installations under D:\vision_work
-            self.scan_locations(DEFAULT_BIN_DIR.parent)
+                loaded_any = False
+        if not loaded_any:
+            self._locations[primary.loc_id] = primary
+            if self.cfg.bin_dir.resolve() == DEFAULT_BIN_DIR.resolve():
+                # First run in real workspace: auto-discover sibling MVPlatform.exe installations under D:\vision_work
+                self.scan_locations(DEFAULT_BIN_DIR.parent)
+        self.default_loc_id = primary.loc_id if primary.loc_id in self._locations else next(iter(self._locations))
+        self._sync_removable()
 
     def _save_locations(self) -> None:
+        self._sync_removable()
         self._locations_file.parent.mkdir(parents=True, exist_ok=True)
         payload = [loc.as_dict() for loc in self._locations.values()]
         self._locations_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -283,21 +292,36 @@ class RunManager:
             exe_path=str(exe_path),
             bin_dir=str(bin_dir),
             project_dir=str(proj_dir),
-            removable=(loc_id != self.default_loc_id),
+            removable=True,
         )
         with self._lock:
             self._locations[loc_id] = loc
             self._save_locations()
         return loc
 
+    def rename_location(self, loc_id: str, new_name: str) -> MvpLocation:
+        clean = str(new_name or "").strip()
+        if not clean:
+            raise ValueError("位置名称不能为空")
+        with self._lock:
+            loc = self._locations.get(loc_id)
+            if loc is None:
+                raise KeyError(f"location not found: {loc_id}")
+            updated = replace(loc, name=clean)
+            self._locations[loc_id] = updated
+            self._save_locations()
+            return updated
+
     def remove_location(self, loc_id: str) -> bool:
         with self._lock:
             loc = self._locations.get(loc_id)
             if loc is None:
                 raise KeyError(f"location not found: {loc_id}")
-            if not loc.removable or loc_id == self.default_loc_id:
-                raise ValueError("默认 MVP 位置不可移除")
+            if len(self._locations) <= 1:
+                raise ValueError("至少需保留 1 个 MVP 位置，无法移除最后一个位置")
             del self._locations[loc_id]
+            if self.default_loc_id == loc_id:
+                self.default_loc_id = next(iter(self._locations))
             self._save_locations()
             return True
 
@@ -796,6 +820,11 @@ class HarnessWebServer:
                             "added_count": len(added),
                             "locations": [_loc_overview(loc) for loc in manager.list_locations()],
                         })
+
+                    if path.startswith("/api/locations/") and path.endswith("/rename"):
+                        loc_id = urllib.parse.unquote(path.split("/")[3])
+                        renamed = manager.rename_location(loc_id, str(body.get("name") or ""))
+                        return self._send_json(200, {"ok": True, "location": _loc_overview(renamed)})
 
                     if path == "/api/agents":
                         agent_id = str(body.get("agent") or "pi")
