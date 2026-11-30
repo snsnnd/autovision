@@ -14,8 +14,16 @@
     autoApprove: false,
     projectAbortCtrl: null,
     projectLoadSeq: 0,
-    galleryImages: [],
-    galleryIdx: 0,
+    currentProjData: null,
+    canvasScale: 1,
+    canvasTx: 16,
+    canvasTy: 16,
+    canvasSelectedNode: null,
+    canvasLiveStatus: {},
+    snapPayload: null,
+    rawIdx: 0,
+    procIdx: 0,
+    lastBriefMarkdown: "",
     lastHotReload: null,
   };
 
@@ -293,7 +301,7 @@
     tree.querySelectorAll("[data-project]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await selectProject(btn.dataset.project, btn.dataset.loc);
-        openRightPane("requirements");
+        openRightPane();
       });
     });
   }
@@ -413,7 +421,10 @@
     const ui = data.ui_schema || {};
     $("algo-modal-body").innerHTML = `
       <div class="card" style="margin-bottom:10px;">
-        <h4>组件库归属与工程模板</h4>
+        <div class="card-head-row">
+          <h4>组件库归属与装配动作</h4>
+          <button type="button" class="btn-dark" id="btn-insert-algo">+ 加入需求与方案</button>
+        </div>
         <div class="mono">所属组件库 DLL: ${(data.library_dlls || []).join(", ") || "（未知）"}</div>
         <div class="mono muted" style="margin-top:4px;">现有工程模板: ${(data.templates || []).map((t) => `${t.project}:${t.instance}`).join(", ") || "暂无工程实例模板"}</div>
       </div>
@@ -427,6 +438,17 @@
         <h4>默认属性示例</h4>
         <pre class="brief-md">${esc(JSON.stringify(data.sample_props || [], null, 2))}</pre>
       </div>`;
+    $("btn-insert-algo").addEventListener("click", () => {
+      const dll = (data.library_dlls || [])[0] || "Com_dll";
+      const keyInputs = (ui.inputs || []).slice(0, 6).join("、") || "默认参数";
+      const snippet = `使用「${data.name}」（${dll}，关键参数: ${keyInputs}）`;
+      const g = $("input-goal");
+      g.value = g.value.trim() ? `${g.value.trim()}；${snippet}` : snippet;
+      const pn = $("plan-text");
+      if (pn) pn.value = pn.value.trim() ? `${pn.value.trim()}\n- [选型] ${snippet}` : `- [选型] ${snippet}`;
+      $("algo-modal").classList.add("hidden");
+      showToast(`已将 ${data.name} 加入需求与方案要点`);
+    });
     $("algo-modal").classList.remove("hidden");
   }
 
@@ -454,8 +476,8 @@
     state.projectAbortCtrl = new AbortController();
     state.projectLoadSeq += 1;
     const mySeq = state.projectLoadSeq;
-    const expEl = $("brief-export-preview");
-    if (expEl) expEl.innerHTML = "";
+    state.canvasSelectedNode = null;
+    state.canvasLiveStatus = {};
 
     try {
       const q = locQuery();
@@ -463,6 +485,8 @@
         signal: state.projectAbortCtrl.signal,
       });
       if (state.projectLoadSeq !== mySeq) return;
+      state.currentProjData = data;
+      renderMvpCanvas(data, { fit: true });
       renderRequirementsPanel(data);
       if ($("panel-images") && $("panel-images").classList.contains("active")) {
         loadGallery({ live: false });
@@ -470,132 +494,230 @@
     } catch (err) {
       if (err && err.name === "AbortError") return;
       if (state.projectLoadSeq !== mySeq) return;
-      const topoWrap = $("req-topo-wrap");
-      if (topoWrap) topoWrap.innerHTML = `<div class="empty-note">${esc(err.message)}</div>`;
+      const vp = $("mvp-canvas-viewport");
+      if (vp) vp.innerHTML = `<div class="empty-note">${esc(err.message)}</div>`;
     }
   }
 
-  function renderTopologySvg(routes) {
-    const edges = [];
-    const nodeList = [];
-    const seen = new Set();
-    const addNode = (n) => {
-      if (n && !seen.has(n)) { seen.add(n); nodeList.push(n); }
-    };
-    for (const r of routes || []) {
-      const [src, srcSlot] = String(r.source || "").split(":");
-      addNode(src);
-      for (const t of r.targets || []) {
-        const [dst, dstSlot] = String(t || "").split(":");
-        addNode(dst);
-        if (src && dst) edges.push({ src, srcSlot: srcSlot || "", dst, dstSlot: dstSlot || "" });
-      }
-    }
-    if (!nodeList.length) return `<div class="empty-note">暂无数据流连线</div>`;
+  function applyCanvasTransform() {
+    const g = document.getElementById("mvp-canvas-world");
+    if (g) g.setAttribute("transform", `translate(${state.canvasTx.toFixed(1)}, ${state.canvasTy.toFixed(1)}) scale(${state.canvasScale.toFixed(3)})`);
+  }
 
-    // Kahn topological layering so DAG branches flow cleanly left -> right without overlap
-    const inDeg = Object.fromEntries(nodeList.map((n) => [n, 0]));
-    const adj = Object.fromEntries(nodeList.map((n) => [n, []]));
-    for (const e of edges) {
-      adj[e.src].push(e.dst);
-      inDeg[e.dst] = (inDeg[e.dst] || 0) + 1;
+  function fitCanvasBounds(nodes) {
+    const vp = $("mvp-canvas-viewport");
+    if (!vp || !nodes.length) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const n of nodes) {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + n.w);
+      maxY = Math.max(maxY, n.y + n.h);
     }
-    const level = Object.fromEntries(nodeList.map((n) => [n, 0]));
-    const q = nodeList.filter((n) => inDeg[n] === 0);
-    const visited = new Set();
-    while (q.length) {
-      const u = q.shift();
-      visited.add(u);
-      for (const v of adj[u]) {
-        level[v] = Math.max(level[v], level[u] + 1);
-        inDeg[v] -= 1;
-        if (inDeg[v] === 0) q.push(v);
-      }
-    }
-    let fallbackCol = Math.max(0, ...Object.values(level));
-    for (const n of nodeList) {
-      if (!visited.has(n)) {
-        level[n] = fallbackCol;
-        fallbackCol += 1;
-      }
-    }
+    const vw = vp.clientWidth || 440;
+    const vh = vp.clientHeight || 360;
+    const bw = Math.max(120, maxX - minX + 48);
+    const bh = Math.max(100, maxY - minY + 48);
+    const scale = Math.min(1.25, Math.max(0.28, Math.min(vw / bw, vh / bh)));
+    state.canvasScale = scale;
+    state.canvasTx = (vw - (maxX - minX) * scale) / 2 - minX * scale;
+    state.canvasTy = (vh - (maxY - minY) * scale) / 2 - minY * scale;
+  }
 
-    const cols = {};
-    for (const n of nodeList) {
-      const c = level[n] || 0;
-      (cols[c] = cols[c] || []).push(n);
+  function renderCanvasInspector(node) {
+    const box = $("canvas-inspector");
+    if (!box) return;
+    if (!node) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
     }
-    const colIds = Object.keys(cols).map(Number).sort((a, b) => a - b);
-    const maxRows = Math.max(1, ...colIds.map((c) => cols[c].length));
+    const toolsHtml = (node.tools || []).length
+      ? `<div class="muted" style="font-size:11.5px;margin-bottom:8px;">内置算子 (${node.tools.length})：${node.tools.map((t) => `<code>${esc(t)}</code>`).join(" ")}</div>`
+      : "";
+    const props = Object.entries(node.props || {});
+    const propRows = props.length
+      ? props.map(([k, v]) => `
+          <div class="param-row" data-prop-row="${esc(k)}">
+            <input type="text" class="input-clean" value="${esc(k)}" readonly />
+            <input type="text" class="input-clean canvas-prop-val" data-prop-key="${esc(k)}" value="${esc(v)}" />
+            <button type="button" class="btn-soft btn-save-canvas-prop" data-prop-key="${esc(k)}">改参</button>
+          </div>`).join("")
+      : `<div class="empty-note">该组件暂无可快捷修改参数（可在底部输入需求交由 Agent 调整）</div>`;
 
-    const NODE_W = 148;
-    const NODE_H = 36;
-    const COL_GAP = 56;
-    const ROW_GAP = 18;
-    const PAD_X = 16;
-    const PAD_Y = 26;
-    const canvasH = Math.max(106, PAD_Y * 2 + maxRows * NODE_H + (maxRows - 1) * ROW_GAP);
-    const canvasW = Math.max(360, PAD_X * 2 + colIds.length * NODE_W + Math.max(0, colIds.length - 1) * COL_GAP);
-
-    const pos = {};
-    for (const c of colIds) {
-      const list = cols[c];
-      const colH = list.length * NODE_H + (list.length - 1) * ROW_GAP;
-      const startY = (canvasH - colH) / 2;
-      list.forEach((n, r) => {
-        pos[n] = {
-          col: c,
-          row: r,
-          x: PAD_X + c * (NODE_W + COL_GAP),
-          y: startY + r * (NODE_H + ROW_GAP),
-          w: NODE_W,
-          h: NODE_H,
-        };
+    box.innerHTML = `
+      <div class="card-head-row">
+        <h4>画布节点检视：${esc(node.name)}</h4>
+        <button type="button" class="mini-btn" id="btn-close-inspector">收起</button>
+      </div>
+      ${toolsHtml}
+      ${propRows}`;
+    box.classList.remove("hidden");
+    $("btn-close-inspector").addEventListener("click", () => {
+      state.canvasSelectedNode = null;
+      renderCanvasInspector(null);
+      renderMvpCanvas(state.currentProjData, { fit: false });
+    });
+    box.querySelectorAll(".btn-save-canvas-prop").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const key = btn.dataset.propKey;
+        const inp = box.querySelector(`.canvas-prop-val[data-prop-key="${CSS.escape(key)}"]`);
+        if (!inp || !state.selectedProject) return;
+        btn.disabled = true;
+        try {
+          const out = await api(`/api/projects/${encodeURIComponent(state.selectedProject)}/prop`, {
+            method: "POST",
+            body: JSON.stringify({
+              loc_id: state.activeLocId,
+              component: node.name,
+              property: key,
+              value: inp.value,
+            }),
+          });
+          if (out.project_data) {
+            state.currentProjData = out.project_data;
+            renderMvpCanvas(out.project_data, { fit: false });
+            renderRequirementsPanel(out.project_data);
+          }
+          showToast(`已写入 ${node.name}.${key} = ${inp.value}`);
+        } catch (err) {
+          showToast(`改参失败：${err.message}`, true);
+        } finally {
+          btn.disabled = false;
+        }
       });
+    });
+  }
+
+  function renderMvpCanvas(projData, { fit = false } = {}) {
+    const vp = $("mvp-canvas-viewport");
+    const meta = $("canvas-meta");
+    if (!vp || !projData) return;
+    const rawNodes = projData.canvas_nodes || [];
+    const wireLines = projData.wire_lines || [];
+    const routes = projData.routes || [];
+    if (!rawNodes.length) {
+      vp.innerHTML = `<div class="empty-note">该工程画布暂无组件实例</div>`;
+      if (meta) meta.textContent = `${projData.project} · 0 组件`;
+      renderCanvasInspector(null);
+      return;
     }
 
-    const paths = edges.map((e) => {
-      const s = pos[e.src];
-      const d = pos[e.dst];
-      if (!s || !d) return "";
-      const x1 = s.x + s.w;
-      const y1 = s.y + s.h / 2;
-      const x2 = d.x - 4;
-      const y2 = d.y + d.h / 2;
-      const title = `${e.src}:${e.srcSlot} -> ${e.dst}:${e.dstSlot}`;
-      let dPath;
-      if (d.col > s.col + 1) {
-        const arc = (s.row % 2 === 0 ? -34 : 34);
-        dPath = `M ${x1} ${y1} C ${x1 + 36} ${y1 + arc}, ${x2 - 36} ${y2 + arc}, ${x2} ${y2}`;
-      } else if (d.col <= s.col) {
-        dPath = `M ${x1} ${y1} C ${x1 + 30} ${y1 - 48}, ${x2 - 30} ${y2 - 48}, ${x2} ${y2}`;
-      } else {
-        const dx = Math.max(24, (x2 - x1) * 0.5);
-        dPath = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-      }
-      return `<path d="${dPath}" stroke="var(--accent)" stroke-width="1.6" fill="none" marker-end="url(#topo-arrow)"><title>${esc(title)}</title></path>`;
-    }).join("");
+    // Use real MVPlatform XML coordinates; synthesize layout for any node lacking rect
+    const layoutNodes = rawNodes.map((n, idx) => {
+      const r = n.rect || { x: 40 + (idx % 4) * 200, y: 60 + Math.floor(idx / 4) * 160, w: 120, h: 110 };
+      return { ...n, x: r.x, y: r.y, w: Math.max(96, r.w), h: Math.max(76, r.h) };
+    });
+    if (fit) fitCanvasBounds(layoutNodes);
 
-    const rects = nodeList.map((n) => {
-      const p = pos[n];
-      const label = n.length > 16 ? `${n.slice(0, 15)}…` : n;
+    const posByName = Object.fromEntries(layoutNodes.map((n) => [n.name, n]));
+    const slotColors = { "1": "#2563eb", "2": "#d97706", "3": "#059669", "6": "#7c3aed" };
+
+    // Draw orthogonal wire lines (real XML points first, fallback to route edges)
+    const wirePaths = [];
+    const wiredPairs = new Set();
+    for (const w of wireLines) {
+      const color = slotColors[String(w.slot_type || "1")] || "#2563eb";
+      const pts = w.points || [];
+      const srcComp = String(w.source || "").split(":")[0];
+      const dstComp = String(w.target || "").split(":")[0];
+      wiredPairs.add(`${w.source}->${w.target}`);
+      let dStr = "";
+      if (pts.length >= 2) {
+        dStr = pts.map(([px, py], i) => `${i === 0 ? "M" : "L"} ${px} ${py}`).join(" ");
+      } else if (posByName[srcComp] && posByName[dstComp]) {
+        const s = posByName[srcComp], d = posByName[dstComp];
+        const x1 = s.x + s.w, y1 = s.y + s.h / 2, x2 = d.x, y2 = d.y + d.h / 2;
+        const mx = (x1 + x2) / 2;
+        dStr = `M ${x1} ${y1} L ${mx} ${y1} L ${mx} ${y2} L ${x2} ${y2}`;
+      }
+      if (dStr) {
+        wirePaths.push(`<path d="${dStr}" stroke="${color}" stroke-width="2" fill="none" stroke-linejoin="round" marker-end="url(#mvp-arrow-${esc(w.slot_type || "1")})"><title>${esc(w.source)} -> ${esc(w.target)}</title></path>`);
+      }
+    }
+    for (const r of routes) {
+      for (const tgt of r.targets || []) {
+        if (wiredPairs.has(`${r.source}->${tgt}`)) continue;
+        const srcComp = String(r.source || "").split(":")[0];
+        const dstComp = String(tgt || "").split(":")[0];
+        const s = posByName[srcComp], d = posByName[dstComp];
+        if (!s || !d) continue;
+        const x1 = s.x + s.w, y1 = s.y + s.h / 2, x2 = d.x, y2 = d.y + d.h / 2;
+        const mx = (x1 + x2) / 2;
+        wirePaths.push(`<path d="M ${x1} ${y1} L ${mx} ${y1} L ${mx} ${y2} L ${x2} ${y2}" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" fill="none" marker-end="url(#mvp-arrow-1)"><title>${esc(r.source)} -> ${esc(tgt)}</title></path>`);
+      }
+    }
+
+    const nodeEls = layoutNodes.map((n) => {
+      const selected = state.canvasSelectedNode === n.name;
+      const liveVal = state.canvasLiveStatus[n.name];
+      const stroke = selected ? "var(--accent)" : (liveVal === false ? "var(--err)" : liveVal === true ? "var(--ok)" : "var(--border-strong)");
+      const sw = selected ? 2.5 : 1.4;
+      const toolsChips = (n.tools || []).slice(0, 4).map((t, i) => `
+        <rect x="${n.x + 6}" y="${n.y + 30 + i * 17}" width="${Math.max(40, n.w - 12)}" height="14" rx="3" fill="var(--bg-hover)"/>
+        <text x="${n.x + 10}" y="${n.y + 40 + i * 17}" fill="var(--text-sec)" font-size="9.5">${esc(t.length > 13 ? t.slice(0, 12) + "…" : t)}</text>`).join("");
+      const moreTxt = (n.tools || []).length > 4
+        ? `<text x="${n.x + n.w / 2}" y="${n.y + n.h - 6}" text-anchor="middle" fill="var(--text-muted)" font-size="9">+${n.tools.length - 4} 算子</text>`
+        : "";
       return `
-        <g>
-          <title>${esc(n)}</title>
-          <rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="8" fill="var(--bg-card)" stroke="var(--border-strong)"/>
-          <text x="${p.x + p.w / 2}" y="${p.y + 22}" text-anchor="middle" fill="var(--text)" font-size="11" font-family="sans-serif">${esc(label)}</text>
+        <g class="mvp-node" data-node="${esc(n.name)}" style="cursor:pointer;">
+          <title>${esc(n.name)}${n.tools.length ? " | 工具: " + n.tools.join(", ") : ""}</title>
+          <rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="8" fill="var(--bg-main)" stroke="${stroke}" stroke-width="${sw}"/>
+          <rect x="${n.x}" y="${n.y}" width="${n.w}" height="24" rx="8" fill="${n.is_detector ? "var(--accent-soft)" : "var(--bg-card)"}"/>
+          <text x="${n.x + n.w / 2}" y="${n.y + 16}" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="600">${esc(n.name.length > 14 ? n.name.slice(0, 13) + "…" : n.name)}</text>
+          ${toolsChips}${moreTxt}
         </g>`;
     }).join("");
 
-    return `
-      <svg width="${canvasW}" height="${canvasH}" viewBox="0 0 ${canvasW} ${canvasH}">
-        <defs>
-          <marker id="topo-arrow" markerWidth="7" markerHeight="7" refX="5.5" refY="3.5" orient="auto">
-            <path d="M 0 0 L 7 3.5 L 0 7 z" fill="var(--accent)"/>
-          </marker>
-        </defs>
-        ${paths}${rects}
-      </svg>`;
+    const markers = Object.entries(slotColors).map(([st, col]) =>
+      `<marker id="mvp-arrow-${st}" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M 0 0 L 7 3.5 L 0 7 z" fill="${col}"/></marker>`
+    ).join("");
+
+    vp.innerHTML = `<svg id="mvp-canvas-svg"><defs>${markers}</defs><g id="mvp-canvas-world">${wirePaths.join("")}${nodeEls}</g></svg>`;
+    applyCanvasTransform();
+    if (meta) meta.textContent = `${projData.project} · ${layoutNodes.length} 组件 · ${wireLines.length || routes.length} 连线`;
+
+    vp.querySelectorAll("[data-node]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const name = el.dataset.node;
+        state.canvasSelectedNode = name;
+        renderCanvasInspector(posByName[name] || null);
+        renderMvpCanvas(state.currentProjData, { fit: false });
+      });
+    });
+  }
+
+  function setupCanvasPanZoom() {
+    const vp = $("mvp-canvas-viewport");
+    if (!vp) return;
+    let panning = false, startX = 0, startY = 0, baseTx = 0, baseTy = 0;
+    vp.addEventListener("mousedown", (e) => {
+      if (e.target.closest("[data-node]")) return;
+      panning = true;
+      startX = e.clientX; startY = e.clientY;
+      baseTx = state.canvasTx; baseTy = state.canvasTy;
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!panning) return;
+      state.canvasTx = baseTx + (e.clientX - startX);
+      state.canvasTy = baseTy + (e.clientY - startY);
+      applyCanvasTransform();
+    });
+    window.addEventListener("mouseup", () => { panning = false; });
+    vp.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      const rect = vp.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const next = Math.min(2.4, Math.max(0.2, state.canvasScale * factor));
+      const ratio = next / state.canvasScale;
+      state.canvasTx = mx - (mx - state.canvasTx) * ratio;
+      state.canvasTy = my - (my - state.canvasTy) * ratio;
+      state.canvasScale = next;
+      applyCanvasTransform();
+    }, { passive: false });
   }
 
   function renderHotReloadBanner(hr) {
@@ -636,10 +758,6 @@
   }
 
   function renderRequirementsPanel(projData) {
-    const routes = projData.routes || [];
-    const topoWrap = $("req-topo-wrap");
-    if (topoWrap) topoWrap.innerHTML = renderTopologySvg(routes);
-
     const ws = projData.workspace || {};
     $("requirements-text").value = ws.requirements_text || "";
     $("plan-text").value = ws.plan_notes || "";
@@ -652,47 +770,135 @@
     renderHotReloadBanner(projData.hot_reload || null);
   }
 
-  function renderGalleryFrame() {
-    const imgs = state.galleryImages || [];
-    const viewer = $("image-viewer");
-    const counter = $("image-counter");
-    const info = $("image-info");
-    if (!imgs.length) {
-      viewer.innerHTML = `<div class="empty-note">暂无图像（可运行宿主后点「实时抓帧」，或检查工程虚拟相机图像目录）</div>`;
-      if (counter) counter.textContent = "0 / 0";
-      if (info) info.textContent = "暂无图像";
-      return;
+  function _buildRoiSvg(imgItem, rois) {
+    const showRoi = $("chk-show-roi") ? $("chk-show-roi").checked : true;
+    if (!showRoi || !rois || !rois.length) return "";
+    const iw = imgItem.width || 640;
+    const ih = imgItem.height || 480;
+    const shapes = rois.filter((r) => r.roi).map((r, i) => {
+      const box = r.roi;
+      const color = i % 2 === 0 ? "#10b981" : "#f59e0b";
+      const pTxt = Object.entries(r.params || {}).filter(([k]) => k !== "区域位置").slice(0, 2).map(([k, v]) => `${k}:${v}`).join(" ");
+      const lbl = `${r.tool}${pTxt ? " (" + pTxt + ")" : ""}`;
+      return `
+        <rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="5 3"/>
+        <text x="${box.x + 2}" y="${Math.max(12, box.y - 4)}" fill="${color}" font-size="11" font-weight="600">${esc(lbl)}</text>`;
+    }).join("");
+    if (!shapes) return "";
+    return `<svg class="roi-overlay-svg" viewBox="0 0 ${iw} ${ih}" preserveAspectRatio="xMidYMid meet">${shapes}</svg>`;
+  }
+
+  function renderImageStage(title, items, idxKey, rois, emptyMsg) {
+    const list = items || [];
+    if (!list.length) {
+      return `
+        <div class="compare-pane">
+          <div class="card-head-row"><h4>${esc(title)}</h4><span class="mono muted" style="font-size:11px;">0 / 0</span></div>
+          <div class="roi-stage-wrap"><div class="empty-note" style="padding:12px;text-align:center;">${esc(emptyMsg)}</div></div>
+        </div>`;
     }
-    const idx = Math.max(0, Math.min(state.galleryIdx, imgs.length - 1));
-    state.galleryIdx = idx;
-    const cur = imgs[idx];
+    const idx = Math.max(0, Math.min(state[idxKey] || 0, list.length - 1));
+    state[idxKey] = idx;
+    const cur = list[idx];
     const url = `/api/artifact?path=${encodeURIComponent(cur.path)}&t=${Math.floor((cur.mtime || 0) * 1000)}`;
-    viewer.innerHTML = `<img src="${url}" alt="${esc(cur.name)}" title="点击新窗口查看原图" onclick="window.open('${url}','_blank')" />`;
-    if (counter) counter.textContent = `${idx + 1} / ${imgs.length}`;
-    const kb = cur.size_bytes ? `${(cur.size_bytes / 1024).toFixed(1)} KB` : "";
-    const dims = (cur.width && cur.height) ? `${cur.width}×${cur.height} · ` : "";
-    const mtime = cur.mtime ? new Date(cur.mtime * 1000).toLocaleString("zh-CN") : "";
-    if (info) info.textContent = `${cur.source || "图像"} · ${cur.name} · ${dims}${kb} · ${mtime}`;
+    const dims = (cur.width && cur.height) ? `${cur.width}×${cur.height}` : "-";
+    const roiSvg = _buildRoiSvg(cur, rois);
+    const attrNote = cur.attrs && Object.keys(cur.attrs).length
+      ? `<div class="mono" style="font-size:11px;color:var(--text-sec);">${esc(JSON.stringify(cur.attrs))}</div>`
+      : "";
+    return `
+      <div class="compare-pane">
+        <div class="card-head-row">
+          <h4>${esc(title)}</h4>
+          <div style="display:flex;align-items:center;gap:4px;">
+            <button type="button" class="mini-btn" data-nav-key="${idxKey}" data-delta="-1">‹</button>
+            <span class="mono muted" style="font-size:11px;">${idx + 1}/${list.length}</span>
+            <button type="button" class="mini-btn" data-nav-key="${idxKey}" data-delta="1">›</button>
+          </div>
+        </div>
+        <div class="roi-stage-wrap">
+          <div class="roi-stage-inner">
+            <img src="${url}" alt="${esc(cur.name)}" title="点击放大查看原图" onclick="window.open('${url}','_blank')" />
+            ${roiSvg}
+          </div>
+        </div>
+        <div class="mono muted" style="font-size:11px;word-break:break-all;">${esc(cur.source)} · ${esc(cur.name)} (${dims})</div>
+        ${attrNote}
+      </div>`;
+  }
+
+  function renderGalleryFrame() {
+    const data = state.snapPayload || {};
+    const rois = data.tool_rois || [];
+    const focus = data.agent_focus || {};
+    const fSum = focus.summary || {};
+    const fCases = focus.cases || [];
+
+    const focusEl = $("agent-focus-card");
+    if (focusEl) {
+      if (fSum.run_id || fCases.length) {
+        const rateTxt = fSum.pass_rate != null ? `样本符合率 ${Math.round(fSum.pass_rate * 100)}%` : "";
+        const warnTxt = (fSum.warnings || []).join("；");
+        focusEl.innerHTML = `
+          <div class="card-head-row">
+            <h4>当前 Agent 关注焦点（${esc(fSum.run_id || "闭环记录")}）</h4>
+            <span class="status-chip ${chipClass(fSum.review_status)}">${esc(statusLabel(fSum.review_status))}</span>
+          </div>
+          <div style="font-size:12px;">目标：${esc(fSum.goal || "-")} ${rateTxt ? `· <strong>${esc(rateTxt)}</strong>` : ""}</div>
+          ${warnTxt ? `<div style="font-size:11.5px;color:var(--warn);margin-top:4px;">提示：${esc(warnTxt)}</div>` : ""}`;
+      } else if (rois.length) {
+        focusEl.innerHTML = `
+          <h4>工程检测 ROI 与阈值焦点（共 ${rois.length} 个算子区）</h4>
+          ${rois.slice(0, 5).map((r) => `<div class="mono" style="font-size:11.5px;margin-top:3px;"><strong>${esc(r.detector)} / ${esc(r.tool)}</strong>：${r.roi ? `ROI=(${r.roi.x},${r.roi.y},${r.roi.w}×${r.roi.h})` : ""} ${esc(JSON.stringify(r.params))}</div>`).join("")}`;
+      } else {
+        focusEl.innerHTML = `<div class="empty-note" style="padding:2px 0;">当前工程暂无 ROI/样本焦点（运行在线验证或添加检测工具后自动显示）。</div>`;
+      }
+    }
+
+    const layout = $("select-image-layout") ? $("select-image-layout").value : "compare";
+    const rawList = data.raw_images || [];
+    const procList = data.processed_images || [];
+    const grid = $("image-compare-grid");
+    if (grid) {
+      const blocks = [];
+      if (layout === "compare" || layout === "raw") {
+        blocks.push(renderImageStage("相机原图 / 输入样本", rawList, "rawIdx", rois, "未找到虚拟相机目录样本图"));
+      }
+      if (layout === "compare" || layout === "processed") {
+        blocks.push(renderImageStage("处理后图 / Agent 抓拍图", procList, "procIdx", rois, "暂无处理结果图（启动宿主运行后点「实时抓帧」获取输出图像）"));
+      }
+      grid.innerHTML = blocks.join("");
+      grid.querySelectorAll("[data-nav-key]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const k = btn.dataset.navKey;
+          const d = Number(btn.dataset.delta || 0);
+          state[k] = Math.max(0, (state[k] || 0) + d);
+          renderGalleryFrame();
+        });
+      });
+    }
+
+    const attrs = data.live_attrs || {};
+    const attrKeys = Object.keys(attrs);
+    $("image-attrs").innerHTML = attrKeys.length
+      ? `<pre class="brief-md">${esc(JSON.stringify(attrs, null, 2))}</pre>`
+      : (data.live_error ? `<div style="color:var(--warn);">提示：${esc(data.live_error)}</div>` : `<div class="muted">宿主未运行或暂无实时属性返回值（已显示离线 ROI 与参数标注）</div>`);
   }
 
   async function loadGallery({ live = false } = {}) {
     const proj = state.selectedProject;
     if (!proj) { showToast("请先选择一个工程", true); return; }
-    $("image-info").textContent = live ? "正在从宿主 WebApi 抓帧..." : "正在加载工程图像...";
+    if ($("image-attrs")) $("image-attrs").textContent = live ? "正在从宿主 WebApi 抓帧并读取实时属性..." : "正在加载对比图像与 ROI...";
     try {
       const params = new URLSearchParams({ project: proj, live: live ? "1" : "0" });
       if (state.activeLocId) params.set("loc_id", state.activeLocId);
       const data = await api(`/api/snap?${params.toString()}`);
-      state.galleryImages = data.images || [];
-      state.galleryIdx = 0;
+      state.snapPayload = data;
+      state.rawIdx = 0;
+      state.procIdx = 0;
       renderGalleryFrame();
-      const attrs = data.live_attrs || {};
-      const attrKeys = Object.keys(attrs);
-      $("image-attrs").innerHTML = attrKeys.length
-        ? `<pre class="brief-md">${esc(JSON.stringify(attrs, null, 2))}</pre>`
-        : (data.live_error && live ? `<div class="muted" style="font-size:11.5px;color:var(--warn);">实时抓帧提示：${esc(data.live_error)}</div>` : "");
     } catch (err) {
-      $("image-info").textContent = `加载失败: ${err.message}`;
+      if ($("image-attrs")) $("image-attrs").textContent = `加载失败: ${err.message}`;
       showToast(`图像加载失败: ${err.message}`, true);
     }
   }
@@ -1009,9 +1215,9 @@
   async function exportShare() {
     const proj = state.selectedProject;
     if (!proj) { showToast("请先选择一个工程", true); return; }
-    openRightPane("requirements");
-    const box = $("brief-export-preview");
-    box.innerHTML = `<div class="card"><div class="muted">正在按当前需求与最新工程 XML 生成交付简报并打包...</div></div>`;
+    $("share-modal-title").textContent = `交付简报与工程共享包 · ${proj}`;
+    $("share-modal-body").innerHTML = `<div class="muted">正在按当前需求与最新工程 XML 生成交付简报并打包...</div>`;
+    $("share-modal").classList.remove("hidden");
     try {
       const res = await api(`/api/projects/${encodeURIComponent(proj)}/share`, {
         method: "POST",
@@ -1020,18 +1226,22 @@
           goal: $("requirements-text").value.trim(),
         }),
       });
-      box.innerHTML = `
-        <div class="card">
+      state.lastBriefMarkdown = res.brief_markdown || "";
+      $("share-modal-body").innerHTML = `
+        <div class="card" style="margin-bottom:10px;">
           <div class="card-head-row">
-            <h4>导出成果：交付简报与共享包</h4>
+            <h4>共享包导出路径</h4>
             <span class="status-chip ok">已生成</span>
           </div>
-          <div class="mono muted" style="font-size:11.5px;margin-bottom:8px;word-break:break-all;">共享目录: ${esc(res.share_dir)}</div>
-          <div class="md-view">${renderMarkdown(res.brief_markdown || "")}</div>
+          <div class="mono" style="font-size:11.5px;word-break:break-all;">${esc(res.share_dir)}</div>
+        </div>
+        <div class="card">
+          <h4>PROJECT_BRIEF.md</h4>
+          <div class="md-view">${renderMarkdown(state.lastBriefMarkdown)}</div>
         </div>`;
       showToast(`共享包与交付简报已导出到 ${res.share_dir}`);
     } catch (err) {
-      box.innerHTML = `<div class="card" style="color:var(--err);">导出失败：${esc(err.message)}</div>`;
+      $("share-modal-body").innerHTML = `<div style="color:var(--err);">导出失败：${esc(err.message)}</div>`;
       showToast(`导出失败：${err.message}`, true);
     }
   }
@@ -1167,6 +1377,50 @@
     if ($("panel-algos").classList.contains("active")) renderAlgos(e.target.value);
   });
   $("algo-lib-filter").addEventListener("change", loadAlgos);
+  setupCanvasPanZoom();
+  $("btn-canvas-fit").addEventListener("click", () => {
+    if (state.currentProjData) renderMvpCanvas(state.currentProjData, { fit: true });
+  });
+  $("btn-canvas-zoom-in").addEventListener("click", () => {
+    state.canvasScale = Math.min(2.4, state.canvasScale * 1.18);
+    applyCanvasTransform();
+  });
+  $("btn-canvas-zoom-out").addEventListener("click", () => {
+    state.canvasScale = Math.max(0.2, state.canvasScale * 0.85);
+    applyCanvasTransform();
+  });
+  $("btn-canvas-live").addEventListener("click", async () => {
+    if (!state.selectedProject) { showToast("请先选择一个工程", true); return; }
+    try {
+      const params = new URLSearchParams({ live: "1" });
+      if (state.activeLocId) params.set("loc_id", state.activeLocId);
+      const data = await api(`/api/diagnose/${encodeURIComponent(state.selectedProject)}?${params.toString()}`);
+      const vals = (data.live && data.live.probe_values) || {};
+      const map = {};
+      for (const [k, v] of Object.entries(vals)) {
+        const comp = k.split(".")[0];
+        if (k.endsWith(".是否合格")) {
+          map[comp] = String(v).toLowerCase() === "true" || String(v) === "1";
+        }
+      }
+      state.canvasLiveStatus = map;
+      renderMvpCanvas(state.currentProjData, { fit: false });
+      showToast(data.host?.running ? "已同步 MVP 运行态节点状态" : "宿主未运行，仅展示离线工程结构");
+    } catch (err) {
+      showToast(`运行态同步失败：${err.message}`, true);
+    }
+  });
+  $("btn-close-share").addEventListener("click", () => $("share-modal").classList.add("hidden"));
+  $("btn-copy-brief").addEventListener("click", async () => {
+    if (!state.lastBriefMarkdown) return;
+    try {
+      await navigator.clipboard.writeText(state.lastBriefMarkdown);
+      showToast("已复制交付简报 Markdown 到剪贴板");
+    } catch (_) {
+      showToast("浏览器拒绝自动复制，请手动全选复制", true);
+    }
+  });
+
   $("btn-close-algo").addEventListener("click", () => $("algo-modal").classList.add("hidden"));
   $("btn-run-diagnose").addEventListener("click", runDiagnose);
   $("btn-export-share").addEventListener("click", exportShare);
@@ -1191,9 +1445,15 @@
       method: "POST",
       body: JSON.stringify({ loc_id: state.activeLocId }),
     });
-    renderChangelog((out.workspace || {}).changelog || []);
-    renderHotReloadBanner(null);
-    showToast("已同步 MVP 热更新为当前最新基准");
+    if (out.project_data) {
+      state.currentProjData = out.project_data;
+      renderMvpCanvas(out.project_data, { fit: false });
+      renderRequirementsPanel(out.project_data);
+    } else {
+      renderChangelog((out.workspace || {}).changelog || []);
+      renderHotReloadBanner(null);
+    }
+    showToast("已同步 MVP 热更新为当前最新基准与画布");
   });
   $("btn-inject-hr").addEventListener("click", () => {
     const txt = ($("hot-reload-detail").textContent || "").trim();
@@ -1204,12 +1464,8 @@
   });
   $("btn-snap-latest").addEventListener("click", snapLatestImage);
   $("btn-snap-refresh").addEventListener("click", () => loadGallery({ live: false }));
-  $("btn-img-prev").addEventListener("click", () => {
-    if (state.galleryIdx > 0) { state.galleryIdx -= 1; renderGalleryFrame(); }
-  });
-  $("btn-img-next").addEventListener("click", () => {
-    if (state.galleryIdx + 1 < state.galleryImages.length) { state.galleryIdx += 1; renderGalleryFrame(); }
-  });
+  $("select-image-layout").addEventListener("change", renderGalleryFrame);
+  $("chk-show-roi").addEventListener("change", renderGalleryFrame);
   $("btn-toggle-adv").addEventListener("click", () => $("composer-advanced").classList.toggle("hidden"));
   $("input-project").addEventListener("input", (e) => {
     $("input-project").dataset.autoFilled = "0";

@@ -28,6 +28,37 @@ def _safe_key(text: str) -> str:
     return re.sub(r"[^0-9A-Za-z._\-\u4e00-\u9fff]", "_", text or "default")
 
 
+def _parse_rect(raw: str | None) -> dict[str, int] | None:
+    if not raw:
+        return None
+    nums = [int(float(x)) for x in re.findall(r"[+-]?\d+(?:\.\d+)?", raw)]
+    if len(nums) < 4:
+        return None
+    x1, y1, x2, y2 = nums[0], nums[1], nums[2], nums[3]
+    x, y = min(x1, x2), min(y1, y2)
+    w, h = max(24, abs(x2 - x1)), max(24, abs(y2 - y1))
+    return {"x": x, "y": y, "w": w, "h": h}
+
+
+def _parse_polyline(raw: str | None) -> list[list[int]]:
+    if not raw:
+        return []
+    pairs = re.findall(r"\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)", raw)
+    return [[int(float(px)), int(float(py))] for px, py in pairs]
+
+
+def _extract_link_attrs(own_xml: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for prop_name, _ in xs.props_of(own_xml):
+        m = re.search(
+            rf"<{re.escape(prop_name)}\b[^>]*>[\s\S]*?<LinkAttr>([\s\S]*?)</LinkAttr>",
+            own_xml,
+        )
+        if m and m.group(1).strip():
+            out.append((prop_name, m.group(1).strip()))
+    return out
+
+
 def _snapshot_xml(proj_path: Path) -> dict[str, Any]:
     raw_bytes = proj_path.read_bytes()
     sha = hashlib.sha256(raw_bytes).hexdigest()
@@ -37,21 +68,39 @@ def _snapshot_xml(proj_path: Path) -> dict[str, Any]:
     mgr = comps.get("组件管理器", "")
     libs = xs.get_list(mgr, "已使用的库文件") if mgr else []
     canvas = xs.get_list(mgr, "工程界面的组件") if mgr else []
+    canvas_set = set(canvas)
 
     routes: list[dict[str, Any]] = []
     comp_props: dict[str, dict[str, str]] = {}
     detectors: list[dict[str, Any]] = []
     env_bindings: list[dict[str, str]] = []
     img_dirs: list[str] = []
+    canvas_nodes: list[dict[str, Any]] = []
+    wire_lines: list[dict[str, Any]] = []
+    tool_rois: list[dict[str, Any]] = []
+    link_deps: list[str] = []
 
     for cname, blk in comps.items():
-        if cname == "组件管理器" or cname.startswith("槽位连接线-"):
+        if cname == "组件管理器":
             continue
         own = xs.own_text(blk)
+        if cname.startswith("槽位连接线-"):
+            pts = _parse_polyline(xs.get_prop(own, "区域位置"))
+            wire_lines.append({
+                "name": cname,
+                "source": xs.get_prop(own, "发送槽位") or "",
+                "target": xs.get_prop(own, "接收槽位") or "",
+                "slot_type": xs.get_prop(own, "槽位类型") or "1",
+                "points": pts,
+            })
+            continue
         if "<创建的组件" in own:
             continue
         props = dict(xs.props_of(own))
         comp_props[cname] = props
+
+        for pk, psrc in _extract_link_attrs(own):
+            link_deps.append(f"{cname}.{pk} <- {psrc}")
 
         for ek in _ENV_KEYS:
             val = props.get(ek)
@@ -65,9 +114,40 @@ def _snapshot_xml(proj_path: Path) -> dict[str, Any]:
             if recvs:
                 routes.append({"source": f"{cname}:{slot_name}", "targets": recvs})
 
+        tools: list[str] = []
         if "<图像处理对象列表" in own:
             tools = xs.get_list(own, "图像处理对象列表")
-            detectors.append({"detector": cname, "tools": tools})
+            tool_details: list[dict[str, Any]] = []
+            for tname in tools:
+                town = xs.own_text(comps.get(tname, ""))
+                tprops = dict(xs.props_of(town))
+                roi = _parse_rect(tprops.get("区域位置"))
+                key_kv = {k: v for k, v in tprops.items() if k in _KEY_PARAM_NAMES and v != ""}
+                tool_details.append({"name": tname, "roi": roi, "params": key_kv})
+                if roi or key_kv:
+                    tool_rois.append({
+                        "detector": cname,
+                        "tool": tname,
+                        "roi": roi,
+                        "image_source": tprops.get("图像源", ""),
+                        "params": key_kv,
+                    })
+            detectors.append({"detector": cname, "tools": tools, "tool_details": tool_details})
+
+        if cname in canvas_set:
+            rect = _parse_rect(props.get("区域位置"))
+            key_kv = {
+                k: v
+                for k, v in props.items()
+                if k in (_KEY_PARAM_NAMES + _ENV_KEYS + ("端口", "是否开启", "触发周期", "设备IP")) and v != ""
+            }
+            canvas_nodes.append({
+                "name": cname,
+                "rect": rect,
+                "tools": tools,
+                "is_detector": bool("<图像处理对象列表" in own),
+                "props": key_kv,
+            })
 
     return {
         "project": proj_path.stem,
@@ -77,9 +157,13 @@ def _snapshot_xml(proj_path: Path) -> dict[str, Any]:
         "component_count": len(comps),
         "libraries": libs,
         "canvas": canvas,
+        "canvas_nodes": canvas_nodes,
+        "wire_lines": wire_lines,
         "routes": routes,
         "detectors": detectors,
+        "tool_rois": tool_rois,
         "env_bindings": env_bindings,
+        "link_deps": link_deps,
         "image_dirs": img_dirs,
         "props_by_comp": comp_props,
     }
@@ -246,23 +330,59 @@ def detect_hot_reload(
 
 
 def _default_workspace(snap: Mapping[str, Any]) -> dict[str, Any]:
-    det_desc = ", ".join(
-        f"{d['detector']}({len(d.get('tools') or [])}工具)"
-        for d in (snap.get("detectors") or [])[:6]
-    ) or "暂无检测器"
-    libs = ", ".join(snap.get("libraries") or []) or "基础库"
-    routes_txt = "\n".join(
-        f"- {r['source']} -> {', '.join(r.get('targets') or [])}"
-        for r in (snap.get("routes") or [])[:10]
-    ) or "- （暂无槽位路由）"
+    canvas = list(snap.get("canvas") or [])
+    inputs = [c for c in canvas if any(k in c for k in ("相机", "触发", "光源"))]
+    aggs = [c for c in canvas if any(k in c for k in ("综合", "控制器", "分发"))]
+    outputs = [c for c in canvas if any(k in c for k in ("PCP", "TCP", "串口", "WebApi", "Modbus", "PLC", "结果"))]
+    detectors = snap.get("detectors") or []
+
+    tool_names: list[str] = []
+    param_lines: list[str] = []
+    for d in detectors:
+        dname = d.get("detector", "")
+        for td in d.get("tool_details") or []:
+            tname = td.get("name", "")
+            tool_names.append(tname)
+            kv = ", ".join(f"{k}={v}" for k, v in (td.get("params") or {}).items())
+            if kv:
+                param_lines.append(f"- {dname} / {tname}: {kv}")
+            else:
+                param_lines.append(f"- {dname} / {tname}（默认参数）")
+        if not (d.get("tool_details") or []):
+            param_lines.append(f"- {dname}（无内置算子/透传）")
+
+    # Semantic business summary (NOT raw route lines!)
+    req_parts = [f"工程「{snap.get('project', '')}」视觉流程语义："]
+    if inputs:
+        req_parts.append(f"• 输入采集：{', '.join(inputs)}")
+    if detectors:
+        req_parts.append(f"• 算法检测：共 {len(detectors)} 个检测器，包含 {', '.join(tool_names[:8]) or '透传处理'}")
+    if aggs:
+        req_parts.append(f"• 逻辑判定/分发：{', '.join(aggs)}")
+    if outputs:
+        req_parts.append(f"• 结果输出与通讯：{', '.join(outputs)}")
+    req_parts.append("（可直接改写检测目标、合格判定条件与现场要求，点「确认进入下一阶段」后立即同步给 Agent）")
+
+    plan_parts: list[str] = []
+    if param_lines:
+        plan_parts.append("【算子与关键参数约束】")
+        plan_parts.extend(param_lines[:14])
+    link_deps = snap.get("link_deps") or []
+    if link_deps:
+        plan_parts.append("\n【上游链接依赖（改动需保留）】")
+        plan_parts.extend(f"- {x}" for x in link_deps[:8])
+    env_bindings = snap.get("env_bindings") or []
+    if env_bindings:
+        plan_parts.append("\n【环境与硬件接口绑定】")
+        plan_parts.extend(f"- {b['component']}.{b['property']} = {b['value']}" for b in env_bindings[:8])
+    libs = snap.get("libraries") or []
+    if not any("WebApi" in str(lb) for lb in libs):
+        plan_parts.append("\n【监控约束】未加载 WebApi.dll，需要实时监控/抓帧时需挂载 WebApi服务。")
+
     return {
         "project": snap.get("project", ""),
-        "requirements_text": (
-            f"工程 `{snap.get('project', '')}` 当前包含 {len(snap.get('canvas') or [])} 个画布组件"
-            f"（使用库: {libs}；检测器: {det_desc}）。\n"
-            "请在此补充或直接修改检测目标、判定标准与现场输入/输出要求。"
-        ),
-        "plan_notes": f"当前数据流路由：\n{routes_txt}",
+        "requirements_text": "\n".join(req_parts),
+        "plan_notes": "\n".join(plan_parts) if plan_parts else "当前暂无算子参数与外部环境约束，可在此直接补充。",
         "confirmed": False,
         "confirmed_at": None,
         "updated_at": _now_iso(),
@@ -336,8 +456,11 @@ def fast_project_summary(cfg: RuntimeConfig, loc_id: str, project: str) -> dict[
         "mtime": snap["mtime"],
         "libraries": snap["libraries"],
         "canvas_components": snap["canvas"],
+        "canvas_nodes": snap["canvas_nodes"],
+        "wire_lines": snap["wire_lines"],
         "routes": snap["routes"],
         "detectors": snap["detectors"],
+        "tool_rois": snap["tool_rois"],
         "environment_bindings": snap["env_bindings"],
         "workspace": ws,
         "hot_reload": {
@@ -373,17 +496,28 @@ def save_telemetry_settings(state_dir: Path, updates: Mapping[str, Any]) -> dict
     return cur
 
 
+def _image_dims(path: Path) -> tuple[int | None, int | None]:
+    try:
+        from PIL import Image
+
+        with Image.open(path) as im:
+            return int(im.width), int(im.height)
+    except Exception:
+        return None, None
+
+
 def collect_project_images(
     cfg: RuntimeConfig,
     project: str,
     *,
     try_live: bool = False,
+    agent_runs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Collect optional live WebApi frame plus local camera/snapshot images for UI preview."""
+    """Collect raw camera images, live/evidence processed images, ROI overlays, and Agent focus."""
     proj_path = cfg.resolve_project_file(project)
     snap = _snapshot_xml(proj_path)
 
-    live_capture: dict[str, Any] | None = None
+    processed_images: list[dict[str, Any]] = []
     live_attrs: dict[str, Any] = {}
     live_error: str | None = None
 
@@ -391,45 +525,90 @@ def collect_project_images(
         try:
             base = hc.discover_base(cfg.exe_path, timeout=0.9)
             comps = hc.get_components(base)
-            # Pick a detector or camera component in the running host
             preferred = [c for c in comps if c.startswith("图像检测器-")] + [
                 c for c in comps if c.startswith("虚拟相机") or "相机" in c
-            ] + [c for c in comps if c != "组件管理器"]
-            for comp in preferred[:3]:
+            ]
+            for comp in preferred[:4]:
                 try:
                     out_file = cfg.state_dir / "snaps" / f"{_safe_key(project)}_{_safe_key(comp)}.jpg"
                     res = runtime_dom.snap(cfg, comp, out=str(out_file), wait=0.0)
-                    live_attrs = res.data.get("attrs") or {}
+                    if res.data.get("attrs"):
+                        live_attrs[comp] = res.data["attrs"]
                     img_info = res.data.get("image")
                     if img_info and img_info.get("path"):
-                        live_capture = {
+                        processed_images.append({
                             "path": img_info["path"],
                             "name": Path(img_info["path"]).name,
+                            "component": comp,
+                            "kind": "processed" if comp.startswith("图像检测器-") else "raw_live",
                             "source": f"WebApi 实时抓帧 ({comp}.{img_info.get('attribute')})",
                             "width": img_info.get("width"),
                             "height": img_info.get("height"),
                             "size_bytes": img_info.get("bytes"),
+                            "attrs": res.data.get("attrs") or {},
                             "mtime": time.time(),
-                        }
-                        break
+                        })
                 except Exception as exc:
                     live_error = str(exc)
         except Exception as exc:
             live_error = str(exc)
 
-    gallery: list[dict[str, Any]] = []
-    seen_paths: set[str] = set()
-    if live_capture:
-        seen_paths.add(str(Path(live_capture["path"]).resolve()))
-        gallery.append(live_capture)
+    # Pull Agent focus cases / snapshots from recent RunSession results for this project
+    agent_focus_cases: list[dict[str, Any]] = []
+    agent_summary: dict[str, Any] = {}
+    for run in agent_runs or []:
+        if run.get("project") != proj_path.stem:
+            continue
+        res = run.get("result") or {}
+        adv = res.get("advisory_report") or {}
+        eval_cases = ((res.get("final_eval") or {}).get("cases")) or []
+        if adv or eval_cases:
+            agent_summary = {
+                "run_id": run.get("run_id"),
+                "goal": run.get("goal"),
+                "review_status": res.get("review_status") or run.get("status"),
+                "pass_rate": adv.get("pass_rate"),
+                "warnings": adv.get("warnings") or [],
+                "recommended_params": adv.get("recommended_params") or {},
+            }
+        for c in eval_cases:
+            img_meta = (((c.get("snapshot") or {}).get("data") or {}).get("image")) or {}
+            p_str = img_meta.get("path")
+            attrs = (((c.get("snapshot") or {}).get("data") or {}).get("attrs")) or {}
+            case_item = {
+                "case_id": c.get("case_id"),
+                "passed": c.get("passed"),
+                "error": c.get("error"),
+                "attrs": attrs,
+                "path": p_str,
+            }
+            agent_focus_cases.append(case_item)
+            if p_str and Path(p_str).is_file():
+                w, h = _image_dims(Path(p_str))
+                processed_images.append({
+                    "path": str(Path(p_str).resolve()),
+                    "name": Path(p_str).name,
+                    "component": agent_summary.get("run_id", "Agent"),
+                    "kind": "agent_focus",
+                    "source": f"Agent 关注样本 ({c.get('case_id')}: {'通过' if c.get('passed') else '待核对'})",
+                    "width": w,
+                    "height": h,
+                    "size_bytes": Path(p_str).stat().st_size,
+                    "attrs": attrs,
+                    "mtime": Path(p_str).stat().st_mtime,
+                })
+        if agent_summary or agent_focus_cases:
+            break
 
-    # 1. State snapshots / recent run evidence images for this project
+    raw_images: list[dict[str, Any]] = []
+    seen_raw: set[str] = set()
     candidate_dirs: list[tuple[Path, str]] = [
-        (cfg.state_dir / "snaps", "历史抓拍缓存"),
+        (Path(img_dir), "虚拟相机原图目录")
+        for img_dir in (snap.get("image_dirs") or [])
+    ] + [
         (cfg.state_dir / "snapshots" / proj_path.stem, "状态快照目录"),
+        (cfg.state_dir / "snaps", "历史抓拍缓存"),
     ]
-    for img_dir in snap.get("image_dirs") or []:
-        candidate_dirs.append((Path(img_dir), "虚拟相机图像目录"))
 
     for d, src_label in candidate_dirs:
         if not d.is_dir():
@@ -441,22 +620,35 @@ def collect_project_images(
         )[:24]
         for p in files:
             rp = str(p.resolve())
-            if rp in seen_paths:
+            if rp in seen_raw:
                 continue
-            seen_paths.add(rp)
+            seen_raw.add(rp)
             st = p.stat()
-            gallery.append({
+            w, h = _image_dims(p)
+            target = processed_images if src_label == "历史抓拍缓存" else raw_images
+            target.append({
                 "path": rp,
                 "name": p.name,
+                "kind": "processed" if src_label == "历史抓拍缓存" else "raw",
                 "source": src_label,
+                "width": w,
+                "height": h,
                 "size_bytes": st.st_size,
                 "mtime": st.st_mtime,
             })
 
+    all_images = processed_images + raw_images
     return {
         "ok": True,
         "project": snap["project"],
-        "images": gallery,
+        "images": all_images,
+        "raw_images": raw_images,
+        "processed_images": processed_images,
+        "tool_rois": snap.get("tool_rois") or [],
+        "agent_focus": {
+            "summary": agent_summary,
+            "cases": agent_focus_cases,
+        },
         "live_attrs": live_attrs,
         "live_error": live_error,
         "image_dirs": snap.get("image_dirs") or [],

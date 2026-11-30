@@ -390,14 +390,27 @@ class HarnessUiServerTests(unittest.TestCase):
             host, port = srv.start(open_browser=False)
             base = f"http://{host}:{port}"
             try:
-                # 1. Fast GET /api/projects/donor omits heavy brief_markdown unless requested
+                # 1. Fast GET /api/projects/donor omits heavy brief_markdown unless requested & provides canvas_nodes/tool_rois
                 _, _, p_raw = self._http_get(f"{base}/api/projects/donor")
                 p_data = json.loads(p_raw.decode("utf-8"))
                 self.assertTrue(p_data["ok"])
                 self.assertNotIn("brief_markdown", p_data)
                 self.assertTrue(p_data["routes"])
+                self.assertTrue(p_data["canvas_nodes"])
                 self.assertIn("workspace", p_data)
+                self.assertNotIn("当前数据流路由：", p_data["workspace"]["plan_notes"])
                 self.assertFalse(p_data["hot_reload"]["disk_changed"])
+
+                # 1b. Direct canvas property update endpoint modifies XML cleanly and records changelog
+                color_comp = next(n for n, _ in xs.top_components(xs.read_text(proj_dir / "donor.xml")) if n.startswith("颜色统计工具-"))
+                pr_code, pr_out = self._http_post_json(f"{base}/api/projects/donor/prop", {
+                    "component": color_comp,
+                    "property": "均值范围",
+                    "value": "77;",
+                })
+                self.assertEqual(pr_code, 200)
+                self.assertTrue(pr_out["ok"])
+                self.assertTrue(any("画布属性微调" in c["summary"] for c in pr_out["workspace"]["changelog"]))
 
                 # 2. Simulate human modifying a parameter directly in MVPlatform and saving XML
                 color_comp = next(n for n, _ in xs.top_components(xs.read_text(proj_dir / "donor.xml")) if n.startswith("颜色统计工具-"))
@@ -440,12 +453,14 @@ class HarnessUiServerTests(unittest.TestCase):
                 _, _, hr_after_raw = self._http_get(f"{base}/api/projects/donor/hot-reload?live=0")
                 self.assertFalse(json.loads(hr_after_raw.decode("utf-8"))["disk_changed"])
 
-                # 5. Image gallery endpoint lists camera image and artifact endpoint serves it securely
+                # 5. Image gallery endpoint lists raw camera image, tool ROIs & agent focus, and serves safely
                 _, _, sn_raw = self._http_get(f"{base}/api/snap?project=donor&live=0")
                 sn = json.loads(sn_raw.decode("utf-8"))
                 self.assertTrue(sn["ok"])
-                self.assertEqual(len(sn["images"]), 1)
-                art_code, _, art_bytes = self._http_get(f"{base}/api/artifact?path={urllib.parse.quote(sn['images'][0]['path'])}")
+                self.assertEqual(len(sn["raw_images"]), 1)
+                self.assertIn("tool_rois", sn)
+                self.assertIn("agent_focus", sn)
+                art_code, _, art_bytes = self._http_get(f"{base}/api/artifact?path={urllib.parse.quote(sn['raw_images'][0]['path'])}")
                 self.assertEqual(art_code, 200)
                 self.assertGreater(len(art_bytes), 100)
 

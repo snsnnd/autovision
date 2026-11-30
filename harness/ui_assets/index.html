@@ -171,7 +171,8 @@
               <input type="text" id="right-search" placeholder="筛选算法、组件、探针或关键字..." />
             </div>
             <div class="right-tabs" id="right-menu">
-              <button type="button" class="rtab active" data-panel="requirements">需求与改动</button>
+              <button type="button" class="rtab active" data-panel="canvas">MVP 画布</button>
+              <button type="button" class="rtab" data-panel="requirements">需求与改动</button>
               <button type="button" class="rtab" data-panel="images">图像预览</button>
               <button type="button" class="rtab" data-panel="monitor">监控诊断</button>
               <button type="button" class="rtab" data-panel="review">复核固化</button>
@@ -180,12 +181,37 @@
           </div>
 
           <div class="right-body" id="right-body">
-            <!-- Tab 1: 需求与改动（快速加载 + 人工改写 + 热重载感知 + 导出时再算简报） -->
-            <div class="panel-view active" id="panel-requirements">
+            <!-- Tab 1: 内置交互式 MVP 画布 -->
+            <div class="panel-view active" id="panel-canvas">
+              <div class="panel-toolbar" style="flex-wrap:wrap;gap:6px;">
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <button type="button" class="btn-soft" id="btn-canvas-fit">适应画布</button>
+                  <button type="button" class="btn-soft" id="btn-canvas-zoom-in">+</button>
+                  <button type="button" class="btn-soft" id="btn-canvas-zoom-out">-</button>
+                  <button type="button" class="btn-dark" id="btn-canvas-live">同步运行态</button>
+                </div>
+                <span class="mono muted" id="canvas-meta" style="font-size:11.5px;">未加载工程</span>
+              </div>
+              <div id="mvp-canvas-viewport" class="mvp-canvas-viewport">
+                <div class="empty-note">点击左侧工程即可打开内置 MVPlatform 交互画布（支持拖拽平移、滚轮缩放、点击组件改参）</div>
+              </div>
+              <div class="canvas-legend muted" style="font-size:11px;margin:6px 0 8px;">
+                <span>图例：</span>
+                <span class="legend-dot" style="background:#2563eb;"></span>图像槽
+                <span class="legend-dot" style="background:#d97706;"></span>触发槽
+                <span class="legend-dot" style="background:#059669;"></span>整型/数据槽
+                <span class="legend-dot" style="background:#7c3aed;"></span>布尔槽
+                <span style="margin-left:auto;">拖拽平移 · 滚轮缩放 · 点击节点编辑参数</span>
+              </div>
+              <div id="canvas-inspector" class="card hidden"></div>
+            </div>
+
+            <!-- Tab 2: 需求与改动（快速加载 + 人工改写 + 热重载感知 + 导出才弹窗） -->
+            <div class="panel-view" id="panel-requirements">
               <div class="panel-toolbar" style="flex-wrap:wrap;gap:6px;">
                 <button type="button" class="btn-dark" id="btn-confirm-requirements" title="保存确认后的需求并推进 Harness 下一阶段">确认进入下一阶段</button>
                 <button type="button" class="btn-soft" id="btn-save-workspace">保存修订</button>
-                <button type="button" class="btn-soft" id="btn-export-share" title="仅在导出时计算完整 PROJECT_BRIEF 简报与共享包">导出简报/共享包</button>
+                <button type="button" class="btn-soft" id="btn-export-share" title="导出时才计算完整交付简报与共享包">导出简报/共享包</button>
               </div>
               <div id="hot-reload-banner" class="card hot-reload-card hidden">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -198,51 +224,48 @@
                 <div id="hot-reload-detail" class="mono" style="font-size:11.5px;margin-top:6px;"></div>
               </div>
               <div id="requirements-content" class="panel-stack">
-                <div class="topo-card-auto">
-                  <div class="card">
-                    <h4>系统数据流拓扑</h4>
-                    <div id="req-topo-wrap" class="topo-svg-wrap"><div class="empty-note">点击左侧工程查看数据流拓扑</div></div>
-                  </div>
-                </div>
                 <div class="card">
                   <div class="card-head-row">
                     <h4>AI 需求理解（可人工改写）</h4>
                     <span id="req-confirm-badge" class="status-chip">待确认</span>
                   </div>
-                  <textarea id="requirements-text" rows="5" class="input-clean req-textarea" placeholder="AI 分析或提取的需求理解将在此展示，您可直接改写目标与验收要求..."></textarea>
+                  <textarea id="requirements-text" rows="5" class="input-clean req-textarea" placeholder="AI 分析或从工程反推的业务目标理解，可直接改写..."></textarea>
+                  <div class="muted" style="font-size:11px;margin-top:5px;">保存后持久化于工作区；点「确认进入下一阶段」或发起对话时自动注入给 Agent（含热重载 Diff）。</div>
                 </div>
                 <div class="card">
                   <h4>方案要点与约束（可人工改写）</h4>
-                  <textarea id="plan-text" rows="4" class="input-clean req-textarea" placeholder="关键算子、ROI/阈值策略、路由与硬件约束..."></textarea>
+                  <textarea id="plan-text" rows="6" class="input-clean req-textarea" placeholder="关键算子参数阈值、LinkAttr 上游链接依赖、环境接口约束等..."></textarea>
                 </div>
                 <div class="card">
                   <h4>改动与热重载记录</h4>
                   <div id="changelog-list" class="panel-stack"><div class="empty-note">暂无改动记录</div></div>
                 </div>
               </div>
-              <div id="brief-export-preview" class="panel-stack" style="margin-top:10px;"></div>
             </div>
 
-            <!-- Tab 2: 图像预览 -->
+            <!-- Tab 3: 图像预览（对比图 + 处理后图 + ROI 叠加 + Agent 关注焦点） -->
             <div class="panel-view" id="panel-images">
               <div class="panel-toolbar" style="flex-wrap:wrap;gap:6px;">
-                <div style="display:flex;gap:6px;">
+                <div style="display:flex;gap:6px;align-items:center;">
                   <button type="button" class="btn-dark" id="btn-snap-latest">实时抓帧</button>
                   <button type="button" class="btn-soft" id="btn-snap-refresh">刷新图库</button>
                 </div>
-                <div style="display:flex;align-items:center;gap:6px;">
-                  <button type="button" class="mini-btn" id="btn-img-prev">上一张</button>
-                  <span class="mono muted" id="image-counter" style="font-size:11.5px;">0 / 0</span>
-                  <button type="button" class="mini-btn" id="btn-img-next">下一张</button>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <select id="select-image-layout" class="input-clean" style="padding:3px 6px;font-size:11.5px;">
+                    <option value="compare">并排对比（原图 vs 处理图）</option>
+                    <option value="processed">仅看处理/抓拍图</option>
+                    <option value="raw">仅看相机原图</option>
+                  </select>
+                  <label class="chk" style="font-size:11.5px;"><input type="checkbox" id="chk-show-roi" checked /> ROI 标注</label>
                 </div>
               </div>
-              <div id="image-viewer" class="image-viewer-box">
-                <div class="empty-note">点击「实时抓帧」或「刷新图库」查看相机与检测图像</div>
+              <div id="agent-focus-card" class="card" style="margin-bottom:10px;">
+                <div class="empty-note" style="padding:2px 0;">加载工程后自动汇总当前 Agent 关注的检测器、ROI 区域与样本结论。</div>
               </div>
-              <div class="card">
-                <h4>图像详情与实时检测属性</h4>
-                <div id="image-info" class="mono muted" style="font-size:11.5px;">暂无图像</div>
-                <div id="image-attrs" style="margin-top:8px;"></div>
+              <div id="image-compare-grid" class="image-compare-grid"></div>
+              <div class="card" style="margin-top:10px;">
+                <h4>实时属性与参数对照</h4>
+                <div id="image-attrs" class="mono muted" style="font-size:11.5px;">暂无实时属性读数</div>
               </div>
             </div>
 
@@ -402,6 +425,20 @@
         <button type="button" class="icon-btn" id="btn-close-algo">✕</button>
       </div>
       <div class="settings-body" id="algo-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- 导出交付简报与共享包弹窗（按需触发） -->
+  <div class="modal-backdrop hidden" id="share-modal">
+    <div class="algo-dialog" style="width:min(760px,94vw);">
+      <div class="settings-head">
+        <strong id="share-modal-title">交付简报与工程共享包</strong>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="btn-soft" id="btn-copy-brief">复制简报</button>
+          <button type="button" class="icon-btn" id="btn-close-share">✕</button>
+        </div>
+      </div>
+      <div class="settings-body" id="share-modal-body"></div>
     </div>
   </div>
 

@@ -782,10 +782,10 @@ code, pre, .mono {
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   font-family: inherit;
-  padding: 7px 4px;
+  padding: 7px 3px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1349,6 +1349,90 @@ code, pre, .mono {
 .toggle-switch input:checked + .toggle-slider::before {
   transform: translateX(19px);
   background: var(--accent);
+}
+
+/* 内置交互式 MVP 画布与图像对比图 */
+.mvp-canvas-viewport {
+  position: relative;
+  width: 100%;
+  height: 360px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background-color: var(--bg-card);
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 18px 18px;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+}
+.mvp-canvas-viewport:active { cursor: grabbing; }
+.mvp-canvas-viewport svg { display: block; width: 100%; height: 100%; }
+
+.canvas-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.legend-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 3px;
+}
+
+.image-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.compare-pane {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-card);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.roi-stage-wrap {
+  position: relative;
+  width: 100%;
+  min-height: 170px;
+  max-height: 300px;
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.roi-stage-inner {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  max-height: 296px;
+  line-height: 0;
+}
+.roi-stage-inner img {
+  display: block;
+  max-width: 100%;
+  max-height: 296px;
+  width: auto;
+  height: auto;
+  cursor: zoom-in;
+}
+.roi-overlay-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
 /* 图像预览区 */

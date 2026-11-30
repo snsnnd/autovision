@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from vision_cli import catalog
+from vision_cli import xml_store as xs
 from vision_cli.config import DEFAULT_BIN_DIR, HARNESS_ROOT, RuntimeConfig
 from vision_cli.domains import algo as algo_dom
 from vision_cli.domains import diagnose as diag_dom
@@ -661,7 +662,12 @@ class HarnessWebServer:
                         if not proj:
                             return self._send_json(400, {"ok": False, "error": "请指定 project 参数"})
                         try_live = (qs.get("live") or ["0"])[0].lower() in ("1", "true")
-                        res = collect_project_images(lcfg, proj, try_live=try_live)
+                        with manager._lock:
+                            runs_snap = [
+                                s.detail_dict()
+                                for s in sorted(manager._runs.values(), key=lambda x: x.created_at, reverse=True)
+                            ]
+                        res = collect_project_images(lcfg, proj, try_live=try_live, agent_runs=runs_snap)
                         manager.register_image_dirs(res.get("image_dirs") or [])
                         return self._send_json(200, res)
 
@@ -823,15 +829,47 @@ class HarnessWebServer:
                         hr = detect_hot_reload(lcfg, eff_loc_id, proj, check_live=False)
                         diff_sum = (hr.get("disk_diff") or {}).get("summary") or "人工同步 MVP 最新工程快照"
                         save_baseline(lcfg, eff_loc_id, proj)
+                        cur_ws = load_workspace(manager.cfg.state_dir, eff_loc_id, proj)
+                        updated_plan = cur_ws.get("plan_notes") or ""
+                        if hr.get("disk_changed") and diff_sum:
+                            tag_line = f"[MVP 热重载最新变更] {diff_sum}"
+                            if tag_line not in updated_plan:
+                                updated_plan = (updated_plan.rstrip() + "\n" + tag_line).strip()
                         ws = save_workspace(
                             manager.cfg.state_dir,
                             eff_loc_id,
                             proj,
+                            plan_notes=updated_plan,
+                            confirmed=False if hr.get("disk_changed") else cur_ws.get("confirmed"),
                             source="mvp_hot_reload",
                             change_summary=f"MVP 热重载同步: {diff_sum}",
                             details=hr.get("disk_diff"),
                         )
-                        return self._send_json(200, {"ok": True, "workspace": ws, "diff": hr.get("disk_diff")})
+                        summary = fast_project_summary(lcfg, eff_loc_id, proj)
+                        return self._send_json(200, {"ok": True, "workspace": ws, "diff": hr.get("disk_diff"), "project_data": summary})
+
+                    if path.startswith("/api/projects/") and path.endswith("/prop"):
+                        proj = urllib.parse.unquote(path.split("/")[3])
+                        eff_loc_id = manager.get_location(body.get("loc_id")).loc_id
+                        lcfg = manager.cfg_for(eff_loc_id)
+                        comp_name = str(body.get("component") or "").strip()
+                        prop_name = str(body.get("property") or "").strip()
+                        prop_val = str(body.get("value") or "")
+                        if not comp_name or not prop_name:
+                            return self._send_json(400, {"ok": False, "error": "请指定 component 与 property"})
+                        proj_file = lcfg.resolve_project_file(proj)
+                        doc = xs.ProjectDocument.open(proj_file)
+                        doc.set_component_prop(comp_name, prop_name, prop_val)
+                        outcome = doc.commit(apply=True, backup_root=lcfg.backup_dir, strict=False)
+                        save_baseline(lcfg, eff_loc_id, proj)
+                        ws = save_workspace(
+                            manager.cfg.state_dir,
+                            eff_loc_id,
+                            proj,
+                            source="human",
+                            change_summary=f"画布属性微调: {comp_name}.{prop_name} = {prop_val}",
+                        )
+                        return self._send_json(200, {"ok": True, "outcome": outcome, "workspace": ws, "project_data": fast_project_summary(lcfg, eff_loc_id, proj)})
 
                     if path == "/api/runs":
                         sess = manager.start_run(body)
