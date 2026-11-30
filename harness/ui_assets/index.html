@@ -77,6 +77,11 @@
           <span class="crumb-sep">/</span>
           <span class="crumb-title" id="crumb-title">新建视觉工程闭环</span>
           <span class="status-chip" id="host-pill">宿主检测中...</span>
+          <div class="stage-mode-switch" id="stage-mode-switch" title="切换主工作区视图">
+            <button type="button" class="mode-pill active" data-stage-mode="chat">对话</button>
+            <button type="button" class="mode-pill" data-stage-mode="canvas">MVP</button>
+            <button type="button" class="mode-pill" data-stage-mode="image">图像</button>
+          </div>
         </div>
 
         <div class="top-right">
@@ -90,80 +95,135 @@
       </header>
 
       <div class="content-split">
-        <!-- 中央对话与推演流 -->
+        <!-- 中央主工作区（支持 对话 / MVP画布 / 图像工作台 切换） -->
         <section class="center-stage">
-          <div class="center-scroll" id="center-scroll">
-            <div class="turn-dots" id="turn-dots"></div>
-            <div class="center-column" id="event-stream">
-              <div class="doc-welcome">
-                <h1>MVPlatform 智能视觉工程工作台</h1>
-                <p class="lead">支持按本机多个 <code>MVPlatform.exe</code> 安装位置切换工程，执行「方案规划 → 自动布局搭建 → 软约束诊断试调 → 人工复核固化 → 监控与工程共享」全闭环。</p>
-                <div class="feature-list">
-                  <div class="feature-row">
-                    <strong>1. 多 MVP 位置自动识别与切换</strong>
-                    <span>在左侧「MVP 位置与工程」中管理不同目录下的 <code>MVPlatform.exe</code> 与工程目录，互不干扰。</span>
-                  </div>
-                  <div class="feature-row">
-                    <strong>2. 全量组件库发现（19 个 Com_dll）</strong>
-                    <span>自动扫描对应位置的全部组件库插件 DLL 与原生 <code>.ui</code> 面板，涵盖视觉算子、相机驱动、通讯/PLC 与脚本组件。</span>
-                  </div>
-                  <div class="feature-row">
-                    <strong>3. 软约束诊断 + 人工最终拍板</strong>
-                    <span>样本评估与调优结果仅作参考，在右侧「复核固化」查看图像与指标后再写入工程 XML。</span>
+          <!-- 模式1：对话与闭环流 -->
+          <div class="stage-pane" id="stage-chat">
+            <div class="center-scroll" id="center-scroll">
+              <div class="turn-dots" id="turn-dots"></div>
+              <div class="center-column" id="event-stream">
+                <div class="doc-welcome">
+                  <h1>MVPlatform 智能视觉工程工作台</h1>
+                  <p class="lead">支持按本机多个 <code>MVPlatform.exe</code> 安装位置切换工程，在上方切换「对话 / MVP / 图像」视图完成方案、画布装配、图像调参与监控固化。</p>
+                  <div class="feature-list">
+                    <div class="feature-row">
+                      <strong>1. 多 MVP 位置自动识别与切换</strong>
+                      <span>在左侧「MVP 位置与工程」中管理不同目录下的 <code>MVPlatform.exe</code> 与工程目录，互不干扰。</span>
+                    </div>
+                    <div class="feature-row">
+                      <strong>2. 内置 MVP 画布与按步骤图像工作台</strong>
+                      <span>点击顶栏「MVP」看 1:1 工程画布与算子业务参数；点击「图像」按图像源与处理步骤抓帧并直接拖动 ROI 框。</span>
+                    </div>
+                    <div class="feature-row">
+                      <strong>3. 软约束诊断 + 人工最终拍板</strong>
+                      <span>AI 提取的需求理解与方案约束均可人工改写，验收报告仅作参考，在右侧「复核固化」拍板写入工程。</span>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
+
+            <!-- 底部悬浮圆角输入区 -->
+            <div class="composer-wrap">
+              <form class="composer-box" id="run-form">
+                <div class="composer-advanced hidden" id="composer-advanced">
+                  <div class="adv-row">
+                    <label>目标工程名 <input id="input-project" type="text" placeholder="例如 gray_detect_v2" required /></label>
+                    <label>参考工程名 <input id="input-reference" type="text" placeholder="可选，如 test" /></label>
+                    <label class="chk"><input type="checkbox" id="chk-overwrite" /> 覆盖同名工程</label>
+                  </div>
+                  <textarea id="input-acceptance" rows="3" placeholder='可选：软约束评估配置 JSON（不填则完成搭建、监控生成与工程简报）'></textarea>
+                </div>
+
+                <textarea id="input-goal" rows="2" placeholder="输入视觉工程需求（例如：使用虚拟相机采集图像，经灰度均值统计后输出 OK/NG 到 PCP），按 Ctrl+Enter 启动" required></textarea>
+
+                <div class="composer-bar">
+                  <div class="composer-bar-left">
+                    <button type="button" class="pill-btn" id="btn-toggle-adv" title="设置目标工程名、参考工程及软约束">
+                      <span>+ 配置工程</span>
+                    </button>
+                    <select id="select-agent" class="inline-select" title="切换底层规划智能体">
+                      <option value="cc">Claude Code (cc)</option>
+                      <option value="pi">Pi (pi)</option>
+                      <option value="opencode">OpenCode</option>
+                    </select>
+                    <select id="select-agent-model" class="inline-select" title="模型（继承原生或指定）"></select>
+                    <select id="select-agent-effort" class="inline-select" title="推理深度 (effort/thinking)"></select>
+                    <select id="select-mode" class="inline-select" title="执行模式">
+                      <option value="apply">写入（待人工确认）</option>
+                      <option value="live">在线验证（待确认）</option>
+                      <option value="live_auto">在线并自动固化</option>
+                      <option value="dry">仅预览（不落盘）</option>
+                    </select>
+                  </div>
+                  <div class="composer-bar-right">
+                    <span class="mono muted" id="composer-target-tag">目标: 未指定</span>
+                    <button type="submit" class="send-circle" id="btn-run" title="启动闭环 (Ctrl+Enter)">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 12.5V3.5M4 7.5L8 3.5l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
           </div>
 
-          <!-- 底部悬浮圆角输入区 -->
-          <div class="composer-wrap">
-            <form class="composer-box" id="run-form">
-              <div class="composer-advanced hidden" id="composer-advanced">
-                <div class="adv-row">
-                  <label>目标工程名 <input id="input-project" type="text" placeholder="例如 gray_detect_v2" required /></label>
-                  <label>参考工程名 <input id="input-reference" type="text" placeholder="可选，如 test" /></label>
-                  <label class="chk"><input type="checkbox" id="chk-overwrite" /> 覆盖同名工程</label>
-                </div>
-                <textarea id="input-acceptance" rows="3" placeholder='可选：软约束评估配置 JSON（不填则完成搭建、监控生成与工程简报）'></textarea>
+          <!-- 模式2：内置大尺寸 MVP 交互画布 -->
+          <div class="stage-pane hidden" id="stage-canvas">
+            <div class="stage-toolbar">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn-soft" id="btn-canvas-fit">适应画布</button>
+                <button type="button" class="btn-soft" id="btn-canvas-zoom-in">+</button>
+                <button type="button" class="btn-soft" id="btn-canvas-zoom-out">-</button>
+                <button type="button" class="btn-dark" id="btn-canvas-live">同步运行态</button>
+                <span class="mono muted" id="canvas-meta" style="font-size:12px;margin-left:6px;">未加载工程</span>
               </div>
-
-              <textarea id="input-goal" rows="2" placeholder="输入视觉工程需求（例如：使用虚拟相机采集图像，经灰度均值统计后输出 OK/NG 到 PCP），按 Ctrl+Enter 启动" required></textarea>
-
-              <div class="composer-bar">
-                <div class="composer-bar-left">
-                  <button type="button" class="pill-btn" id="btn-toggle-adv" title="设置目标工程名、参考工程及软约束">
-                    <span>+ 配置工程</span>
-                  </button>
-                  <select id="select-agent" class="inline-select" title="切换底层规划智能体">
-                    <option value="cc">Claude Code (cc)</option>
-                    <option value="pi">Pi (pi)</option>
-                    <option value="opencode">OpenCode</option>
-                  </select>
-                  <select id="select-agent-model" class="inline-select" title="模型（继承原生或指定）"></select>
-                  <select id="select-agent-effort" class="inline-select" title="推理深度 (effort/thinking)"></select>
-                  <select id="select-mode" class="inline-select" title="执行模式">
-                    <option value="apply">写入（待人工确认）</option>
-                    <option value="live">在线验证（待确认）</option>
-                    <option value="live_auto">在线并自动固化</option>
-                    <option value="dry">仅预览（不落盘）</option>
-                  </select>
-                </div>
-                <div class="composer-bar-right">
-                  <span class="mono muted" id="composer-target-tag">目标: 未指定</span>
-                  <button type="submit" class="send-circle" id="btn-run" title="启动闭环 (Ctrl+Enter)">
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 12.5V3.5M4 7.5L8 3.5l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  </button>
-                </div>
+              <div class="canvas-legend muted" style="font-size:11px;">
+                <span class="legend-dot" style="background:#2563eb;"></span>图像
+                <span class="legend-dot" style="background:#d97706;"></span>触发
+                <span class="legend-dot" style="background:#059669;"></span>整型
+                <span class="legend-dot" style="background:#7c3aed;"></span>布尔
               </div>
-            </form>
+            </div>
+            <div id="mvp-canvas-viewport" class="mvp-canvas-viewport stage-canvas-fill">
+              <div class="empty-note">点击左侧工程即可打开内置 MVPlatform 交互画布</div>
+            </div>
+            <div id="canvas-inspector" class="canvas-inspector-drawer hidden"></div>
+          </div>
+
+          <!-- 模式3：视觉图像工作台（可选图像源 + 处理步骤 + 可拖动 ROI 框） -->
+          <div class="stage-pane hidden" id="stage-image">
+            <div class="stage-toolbar" style="flex-wrap:wrap;gap:8px;">
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <label class="muted" style="font-size:12px;">图像源
+                  <select id="img-source-select" class="input-clean" style="margin-left:4px;"></select>
+                </label>
+                <label class="muted" style="font-size:12px;">处理步骤
+                  <select id="img-step-select" class="input-clean" style="margin-left:4px;"></select>
+                </label>
+                <button type="button" class="btn-dark" id="btn-snap-latest">抓取该步图像</button>
+                <button type="button" class="btn-soft" id="btn-snap-refresh">刷新样本</button>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <select id="select-image-layout" class="input-clean" style="font-size:12px;">
+                  <option value="compare">并排对比（原图 vs 处理图）</option>
+                  <option value="processed">仅看当前步处理图</option>
+                  <option value="raw">仅看相机原图</option>
+                </select>
+                <label class="chk" style="font-size:12px;"><input type="checkbox" id="chk-show-roi" checked /> 可拖动 ROI 框</label>
+              </div>
+            </div>
+            <div class="stage-image-body">
+              <div id="roi-edit-bar" class="roi-edit-bar hidden"></div>
+              <div id="image-compare-grid" class="image-compare-grid stage-image-grid"></div>
+              <div id="image-attrs" class="card" style="margin-top:10px;display:none;"></div>
+            </div>
           </div>
         </section>
 
         <!-- 右侧栏拖拽条 -->
         <div class="resizer hidden" id="right-resizer" title="左右拖动调整右侧面板宽度"></div>
 
-        <!-- 右侧上下文检查面板（紧凑分段标签 + 全高内容区） -->
+        <!-- 右侧上下文辅助面板 -->
         <aside class="right-pane hidden" id="right-pane">
           <div class="right-top-bar">
             <div class="search-pill">
@@ -171,9 +231,7 @@
               <input type="text" id="right-search" placeholder="筛选算法、组件、探针或关键字..." />
             </div>
             <div class="right-tabs" id="right-menu">
-              <button type="button" class="rtab active" data-panel="canvas">MVP 画布</button>
-              <button type="button" class="rtab" data-panel="requirements">需求与改动</button>
-              <button type="button" class="rtab" data-panel="images">图像预览</button>
+              <button type="button" class="rtab active" data-panel="requirements">需求与改动</button>
               <button type="button" class="rtab" data-panel="monitor">监控诊断</button>
               <button type="button" class="rtab" data-panel="review">复核固化</button>
               <button type="button" class="rtab" data-panel="algos">组件库</button>
@@ -181,37 +239,18 @@
           </div>
 
           <div class="right-body" id="right-body">
-            <!-- Tab 1: 内置交互式 MVP 画布 -->
-            <div class="panel-view active" id="panel-canvas">
+            <!-- Tab 1: 需求与改动（真实 System Prompt 生成 + 人工改写 + 热重载感知） -->
+            <div class="panel-view active" id="panel-requirements">
               <div class="panel-toolbar" style="flex-wrap:wrap;gap:6px;">
-                <div style="display:flex;gap:6px;align-items:center;">
-                  <button type="button" class="btn-soft" id="btn-canvas-fit">适应画布</button>
-                  <button type="button" class="btn-soft" id="btn-canvas-zoom-in">+</button>
-                  <button type="button" class="btn-soft" id="btn-canvas-zoom-out">-</button>
-                  <button type="button" class="btn-dark" id="btn-canvas-live">同步运行态</button>
-                </div>
-                <span class="mono muted" id="canvas-meta" style="font-size:11.5px;">未加载工程</span>
+                <button type="button" class="btn-dark" id="btn-ai-analyze" title="注入系统提示词，由当前选中的底层 Agent 真正分析工程生成需求与约束">AI 提炼理解与约束</button>
+                <button type="button" class="btn-soft" id="btn-toggle-sysprompt">系统提示词</button>
+                <button type="button" class="btn-soft" id="btn-confirm-requirements" title="保存确认后驱动下一阶段">确认进下一阶段</button>
+                <button type="button" class="btn-soft" id="btn-save-workspace">保存</button>
+                <button type="button" class="btn-soft" id="btn-export-share" title="按需弹窗生成并导出 PROJECT_BRIEF 与共享包">导出简报</button>
               </div>
-              <div id="mvp-canvas-viewport" class="mvp-canvas-viewport">
-                <div class="empty-note">点击左侧工程即可打开内置 MVPlatform 交互画布（支持拖拽平移、滚轮缩放、点击组件改参）</div>
-              </div>
-              <div class="canvas-legend muted" style="font-size:11px;margin:6px 0 8px;">
-                <span>图例：</span>
-                <span class="legend-dot" style="background:#2563eb;"></span>图像槽
-                <span class="legend-dot" style="background:#d97706;"></span>触发槽
-                <span class="legend-dot" style="background:#059669;"></span>整型/数据槽
-                <span class="legend-dot" style="background:#7c3aed;"></span>布尔槽
-                <span style="margin-left:auto;">拖拽平移 · 滚轮缩放 · 点击节点编辑参数</span>
-              </div>
-              <div id="canvas-inspector" class="card hidden"></div>
-            </div>
-
-            <!-- Tab 2: 需求与改动（快速加载 + 人工改写 + 热重载感知 + 导出才弹窗） -->
-            <div class="panel-view" id="panel-requirements">
-              <div class="panel-toolbar" style="flex-wrap:wrap;gap:6px;">
-                <button type="button" class="btn-dark" id="btn-confirm-requirements" title="保存确认后的需求并推进 Harness 下一阶段">确认进入下一阶段</button>
-                <button type="button" class="btn-soft" id="btn-save-workspace">保存修订</button>
-                <button type="button" class="btn-soft" id="btn-export-share" title="导出时才计算完整交付简报与共享包">导出简报/共享包</button>
+              <div id="sysprompt-box" class="card hidden" style="margin-bottom:10px;">
+                <h4>AI 分析系统提示词（System Prompt，可调整后重新提炼）</h4>
+                <textarea id="req-system-prompt" rows="4" class="input-clean req-textarea"></textarea>
               </div>
               <div id="hot-reload-banner" class="card hot-reload-card hidden">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -229,43 +268,17 @@
                     <h4>AI 需求理解（可人工改写）</h4>
                     <span id="req-confirm-badge" class="status-chip">待确认</span>
                   </div>
-                  <textarea id="requirements-text" rows="5" class="input-clean req-textarea" placeholder="AI 分析或从工程反推的业务目标理解，可直接改写..."></textarea>
-                  <div class="muted" style="font-size:11px;margin-top:5px;">保存后持久化于工作区；点「确认进入下一阶段」或发起对话时自动注入给 Agent（含热重载 Diff）。</div>
+                  <textarea id="requirements-text" rows="5" class="input-clean req-textarea" placeholder="尚未由 AI 提炼。点击「AI 提炼理解与约束」由智能体基于系统提示词生成，或直接手写目标与判定标准..."></textarea>
+                  <div class="muted" style="font-size:11px;margin-top:5px;">由系统提示词+Agent 真实生成，人改写后点「确认进下一阶段」即注入下一轮 Loop。</div>
                 </div>
                 <div class="card">
                   <h4>方案要点与约束（可人工改写）</h4>
-                  <textarea id="plan-text" rows="6" class="input-clean req-textarea" placeholder="关键算子参数阈值、LinkAttr 上游链接依赖、环境接口约束等..."></textarea>
+                  <textarea id="plan-text" rows="6" class="input-clean req-textarea" placeholder="尚未由 AI 提炼。AI 将在此总结核心算子阈值边界、LinkAttr 链接依赖与环境硬件约束，供人工增删改..."></textarea>
                 </div>
                 <div class="card">
                   <h4>改动与热重载记录</h4>
                   <div id="changelog-list" class="panel-stack"><div class="empty-note">暂无改动记录</div></div>
                 </div>
-              </div>
-            </div>
-
-            <!-- Tab 3: 图像预览（对比图 + 处理后图 + ROI 叠加 + Agent 关注焦点） -->
-            <div class="panel-view" id="panel-images">
-              <div class="panel-toolbar" style="flex-wrap:wrap;gap:6px;">
-                <div style="display:flex;gap:6px;align-items:center;">
-                  <button type="button" class="btn-dark" id="btn-snap-latest">实时抓帧</button>
-                  <button type="button" class="btn-soft" id="btn-snap-refresh">刷新图库</button>
-                </div>
-                <div style="display:flex;align-items:center;gap:8px;">
-                  <select id="select-image-layout" class="input-clean" style="padding:3px 6px;font-size:11.5px;">
-                    <option value="compare">并排对比（原图 vs 处理图）</option>
-                    <option value="processed">仅看处理/抓拍图</option>
-                    <option value="raw">仅看相机原图</option>
-                  </select>
-                  <label class="chk" style="font-size:11.5px;"><input type="checkbox" id="chk-show-roi" checked /> ROI 标注</label>
-                </div>
-              </div>
-              <div id="agent-focus-card" class="card" style="margin-bottom:10px;">
-                <div class="empty-note" style="padding:2px 0;">加载工程后自动汇总当前 Agent 关注的检测器、ROI 区域与样本结论。</div>
-              </div>
-              <div id="image-compare-grid" class="image-compare-grid"></div>
-              <div class="card" style="margin-top:10px;">
-                <h4>实时属性与参数对照</h4>
-                <div id="image-attrs" class="mono muted" style="font-size:11.5px;">暂无实时属性读数</div>
               </div>
             </div>
 

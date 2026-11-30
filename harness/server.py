@@ -37,6 +37,7 @@ from .observability import analyze_project_observability
 from .share import build_project_brief_markdown, export_project_share_bundle
 from .telemetry import check_public_internet, collect_and_push_telemetry
 from .workspace import (
+    analyze_workspace_with_agent,
     collect_project_images,
     detect_hot_reload,
     fast_project_summary,
@@ -662,12 +663,21 @@ class HarnessWebServer:
                         if not proj:
                             return self._send_json(400, {"ok": False, "error": "请指定 project 参数"})
                         try_live = (qs.get("live") or ["0"])[0].lower() in ("1", "true")
+                        source_comp = (qs.get("source") or [""])[0].strip() or None
+                        step_name = (qs.get("step") or [""])[0].strip() or None
                         with manager._lock:
                             runs_snap = [
                                 s.detail_dict()
                                 for s in sorted(manager._runs.values(), key=lambda x: x.created_at, reverse=True)
                             ]
-                        res = collect_project_images(lcfg, proj, try_live=try_live, agent_runs=runs_snap)
+                        res = collect_project_images(
+                            lcfg,
+                            proj,
+                            source_comp=source_comp,
+                            step_name=step_name,
+                            try_live=try_live,
+                            agent_runs=runs_snap,
+                        )
                         manager.register_image_dirs(res.get("image_dirs") or [])
                         return self._send_json(200, res)
 
@@ -816,11 +826,28 @@ class HarnessWebServer:
                             proj,
                             requirements_text=body.get("requirements_text"),
                             plan_notes=body.get("plan_notes"),
+                            system_prompt=body.get("system_prompt"),
                             confirmed=body.get("confirmed"),
                             source=str(body.get("source") or "human"),
                             change_summary=body.get("change_summary") or ("人工确认需求并准备进入下一阶段" if body.get("confirmed") else "人工修订需求/方案说明"),
                         )
                         return self._send_json(200, {"ok": True, "workspace": ws})
+
+                    if path.startswith("/api/projects/") and path.endswith("/ai-analyze"):
+                        proj = urllib.parse.unquote(path.split("/")[3])
+                        eff_loc_id = manager.get_location(body.get("loc_id")).loc_id
+                        lcfg = manager.cfg_for(eff_loc_id)
+                        out = analyze_workspace_with_agent(
+                            lcfg,
+                            manager.cfg.state_dir,
+                            eff_loc_id,
+                            proj,
+                            agent_id=str(body.get("agent") or "cc"),
+                            agent_options=body.get("agent_options") if isinstance(body.get("agent_options"), Mapping) else None,
+                            system_prompt=body.get("system_prompt") or None,
+                            harness_root=manager.harness_root,
+                        )
+                        return self._send_json(200, out)
 
                     if path.startswith("/api/projects/") and path.endswith("/hot-reload/sync"):
                         proj = urllib.parse.unquote(path.split("/")[3])

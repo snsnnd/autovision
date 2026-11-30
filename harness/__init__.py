@@ -35,6 +35,7 @@ from .share import build_project_brief_markdown, export_project_share_bundle, im
 from .state import Observation, StateContext, TruthValue
 from .telemetry import check_public_internet, collect_and_push_telemetry
 from .workspace import (
+    analyze_workspace_with_agent,
     collect_project_images,
     detect_hot_reload,
     fast_project_summary,

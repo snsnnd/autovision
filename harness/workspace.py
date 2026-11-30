@@ -16,8 +16,29 @@ from vision_cli.config import RuntimeConfig
 from vision_cli.domains import runtime as runtime_dom
 
 _ENV_KEYS = ("图像文件夹路径", "串口号", "端口", "本地端口", "服务端IP", "目标IP", "组件描述文件", "源码文件")
-_KEY_PARAM_NAMES = ("区域位置", "图像源", "合格分数", "中心均值", "均值范围", "最小边缘强度", "边缘平滑强度", "输入槽位个数", "等待所有输入")
+_BIZ_PARAM_NAMES = (
+    "图像源", "合格分数", "中心均值", "均值范围", "最小边缘强度", "边缘平滑强度",
+    "输入槽位个数", "等待所有输入", "触发周期", "触发间隔", "端口", "本地端口",
+    "串口号", "目标下限", "目标上限", "模板对比度阈值", "搜索角度范围", "输出图像",
+)
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+
+DEFAULT_ANALYZE_SYSTEM_PROMPT = (
+    "你是工业视觉系统高级工程师。请阅读给定的 MVPlatform 工程结构、算子工具链、ROI 参数、"
+    "LinkAttr 链接依赖、C 脚本与通讯输出配置，提炼出两份简洁、工程化、可人工审校改写的内容：\n"
+    "1. requirements_text（AI 需求理解）：用通俗业务语言总结该视觉工程的检测目标、输入图像来源、判定合格标准与外部输出结果动作；禁止简单罗列组件编号。\n"
+    "2. plan_notes（方案要点与约束）：列出核心算法策略、关键可调参数阈值及推荐范围、不可破坏的 LinkAttr 上游依赖，以及环境/通讯/WebApi 约束；禁止输出重复的槽位路由列表。"
+)
+
+_ANALYZE_JSON_SCHEMA = {
+    "type": "object",
+    "required": ["requirements_text", "plan_notes"],
+    "properties": {
+        "requirements_text": {"type": "string"},
+        "plan_notes": {"type": "string"},
+    },
+    "additionalProperties": False,
+}
 
 
 def _now_iso() -> str:
@@ -109,21 +130,36 @@ def _snapshot_xml(proj_path: Path) -> dict[str, Any]:
                 if ek == "图像文件夹路径":
                     img_dirs.append(val)
 
+        recv_slots: list[str] = []
+        send_slots: list[str] = []
         for slot_name, slot_blk in xs.child_blocks(blk):
-            recvs = xs.get_list(xs.own_text(slot_blk), "接收槽位列表")
+            s_own = xs.own_text(slot_blk)
+            recvs = xs.get_list(s_own, "接收槽位列表")
             if recvs:
                 routes.append({"source": f"{cname}:{slot_name}", "targets": recvs})
+            if "<接收槽位列表" in s_own or any(k in slot_name for k in ("发送", "输出", "分发", "Write", "OK", "NG")):
+                send_slots.append(slot_name)
+            else:
+                recv_slots.append(slot_name)
 
         tools: list[str] = []
+        tool_details: list[dict[str, Any]] = []
         if "<图像处理对象列表" in own:
             tools = xs.get_list(own, "图像处理对象列表")
-            tool_details: list[dict[str, Any]] = []
             for tname in tools:
                 town = xs.own_text(comps.get(tname, ""))
                 tprops = dict(xs.props_of(town))
                 roi = _parse_rect(tprops.get("区域位置"))
-                key_kv = {k: v for k, v in tprops.items() if k in _KEY_PARAM_NAMES and v != ""}
-                tool_details.append({"name": tname, "roi": roi, "params": key_kv})
+                key_kv = {k: v for k, v in tprops.items() if k in _BIZ_PARAM_NAMES and v != ""}
+                tool_details.append({
+                    "name": tname,
+                    "roi": roi,
+                    "params": key_kv,
+                    "raw_props": {
+                        k: v for k, v in tprops.items()
+                        if k not in ("区域位置", "用户注释", "自定义属性", "引用区域组合", "位置参考") and v != ""
+                    },
+                })
                 if roi or key_kv:
                     tool_rois.append({
                         "detector": cname,
@@ -136,17 +172,62 @@ def _snapshot_xml(proj_path: Path) -> dict[str, Any]:
 
         if cname in canvas_set:
             rect = _parse_rect(props.get("区域位置"))
+            # Strictly exclude canvas layout metadata ("区域位置", "图像处理对象列表", etc.) from business props
             key_kv = {
                 k: v
                 for k, v in props.items()
-                if k in (_KEY_PARAM_NAMES + _ENV_KEYS + ("端口", "是否开启", "触发周期", "设备IP")) and v != ""
+                if k in (_BIZ_PARAM_NAMES + _ENV_KEYS) and v != ""
             }
             canvas_nodes.append({
                 "name": cname,
                 "rect": rect,
                 "tools": tools,
+                "tool_details": tool_details,
                 "is_detector": bool("<图像处理对象列表" in own),
+                "is_camera": bool("相机" in cname),
                 "props": key_kv,
+                "recv_slots": recv_slots,
+                "send_slots": send_slots,
+            })
+
+    # Build MVPlatform image_sources -> step list (mirroring ImageAttrDlg.cpp & detector 输出图像 enum)
+    image_sources: list[dict[str, Any]] = []
+    for node in canvas_nodes:
+        cname = node["name"]
+        if node.get("is_camera"):
+            image_sources.append({
+                "id": cname,
+                "label": f"{cname}（原始图像源）",
+                "kind": "camera",
+                "steps": [{"value": "__raw__", "label": "相机输入原图"}],
+            })
+        elif node.get("is_detector"):
+            steps: list[dict[str, str]] = [{"value": "初始图像", "label": "初始图像（进入检测器）"}]
+            seen_vals = {"初始图像"}
+            for td in node.get("tool_details") or []:
+                tname = td["name"]
+                rp = td.get("raw_props") or {}
+                op_cnt = int(rp.get("算子个数") or 0) if str(rp.get("算子个数") or "").isdigit() else 0
+                if op_cnt > 0:
+                    for k in range(1, op_cnt + 1):
+                        op_name = rp.get(f"选择图像算子{k}") or rp.get(f"选择算子类别{k}") or f"步骤{k}"
+                        val = f"第{k}步输出"
+                        if val not in seen_vals:
+                            seen_vals.add(val)
+                            steps.append({"value": val, "label": f"第{k}步: {op_name} ({tname})"})
+                else:
+                    out_val = rp.get("输出图像") or "初始图像"
+                    steps.append({"value": out_val, "label": f"{tname} [{out_val}]"})
+            for extra, elabel in (("灰度平面", "灰度平面"), ("用户自绘图形", "用户自绘图形（含叠加结果）")):
+                if extra not in seen_vals:
+                    seen_vals.add(extra)
+                    steps.append({"value": extra, "label": elabel})
+            image_sources.append({
+                "id": cname,
+                "label": f"{cname}（{len(node['tools'])} 个工具）",
+                "kind": "detector",
+                "current_output": (node.get("props") or {}).get("输出图像", "初始图像"),
+                "steps": steps,
             })
 
     return {
@@ -162,6 +243,7 @@ def _snapshot_xml(proj_path: Path) -> dict[str, Any]:
         "routes": routes,
         "detectors": detectors,
         "tool_rois": tool_rois,
+        "image_sources": image_sources,
         "env_bindings": env_bindings,
         "link_deps": link_deps,
         "image_dirs": img_dirs,
@@ -304,7 +386,7 @@ def detect_hot_reload(
                 probe_keys: list[str] = []
                 disk_vals: dict[str, str] = {}
                 for cname, props in cur["props_by_comp"].items():
-                    for k in _KEY_PARAM_NAMES:
+                    for k in _BIZ_PARAM_NAMES:
                         if k in props:
                             qk = f"{cname}.{k}"
                             probe_keys.append(qk)
@@ -330,59 +412,12 @@ def detect_hot_reload(
 
 
 def _default_workspace(snap: Mapping[str, Any]) -> dict[str, Any]:
-    canvas = list(snap.get("canvas") or [])
-    inputs = [c for c in canvas if any(k in c for k in ("相机", "触发", "光源"))]
-    aggs = [c for c in canvas if any(k in c for k in ("综合", "控制器", "分发"))]
-    outputs = [c for c in canvas if any(k in c for k in ("PCP", "TCP", "串口", "WebApi", "Modbus", "PLC", "结果"))]
-    detectors = snap.get("detectors") or []
-
-    tool_names: list[str] = []
-    param_lines: list[str] = []
-    for d in detectors:
-        dname = d.get("detector", "")
-        for td in d.get("tool_details") or []:
-            tname = td.get("name", "")
-            tool_names.append(tname)
-            kv = ", ".join(f"{k}={v}" for k, v in (td.get("params") or {}).items())
-            if kv:
-                param_lines.append(f"- {dname} / {tname}: {kv}")
-            else:
-                param_lines.append(f"- {dname} / {tname}（默认参数）")
-        if not (d.get("tool_details") or []):
-            param_lines.append(f"- {dname}（无内置算子/透传）")
-
-    # Semantic business summary (NOT raw route lines!)
-    req_parts = [f"工程「{snap.get('project', '')}」视觉流程语义："]
-    if inputs:
-        req_parts.append(f"• 输入采集：{', '.join(inputs)}")
-    if detectors:
-        req_parts.append(f"• 算法检测：共 {len(detectors)} 个检测器，包含 {', '.join(tool_names[:8]) or '透传处理'}")
-    if aggs:
-        req_parts.append(f"• 逻辑判定/分发：{', '.join(aggs)}")
-    if outputs:
-        req_parts.append(f"• 结果输出与通讯：{', '.join(outputs)}")
-    req_parts.append("（可直接改写检测目标、合格判定条件与现场要求，点「确认进入下一阶段」后立即同步给 Agent）")
-
-    plan_parts: list[str] = []
-    if param_lines:
-        plan_parts.append("【算子与关键参数约束】")
-        plan_parts.extend(param_lines[:14])
-    link_deps = snap.get("link_deps") or []
-    if link_deps:
-        plan_parts.append("\n【上游链接依赖（改动需保留）】")
-        plan_parts.extend(f"- {x}" for x in link_deps[:8])
-    env_bindings = snap.get("env_bindings") or []
-    if env_bindings:
-        plan_parts.append("\n【环境与硬件接口绑定】")
-        plan_parts.extend(f"- {b['component']}.{b['property']} = {b['value']}" for b in env_bindings[:8])
-    libs = snap.get("libraries") or []
-    if not any("WebApi" in str(lb) for lb in libs):
-        plan_parts.append("\n【监控约束】未加载 WebApi.dll，需要实时监控/抓帧时需挂载 WebApi服务。")
-
     return {
         "project": snap.get("project", ""),
-        "requirements_text": "\n".join(req_parts),
-        "plan_notes": "\n".join(plan_parts) if plan_parts else "当前暂无算子参数与外部环境约束，可在此直接补充。",
+        "requirements_text": "",
+        "plan_notes": "",
+        "system_prompt": DEFAULT_ANALYZE_SYSTEM_PROMPT,
+        "ai_generated_at": None,
         "confirmed": False,
         "confirmed_at": None,
         "updated_at": _now_iso(),
@@ -397,6 +432,7 @@ def load_workspace(state_dir: Path, loc_id: str, project: str, *, snapshot: Mapp
             data = json.loads(wp.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 data.setdefault("changelog", [])
+                data.setdefault("system_prompt", DEFAULT_ANALYZE_SYSTEM_PROMPT)
                 return data
         except Exception:
             pass
@@ -413,6 +449,8 @@ def save_workspace(
     *,
     requirements_text: str | None = None,
     plan_notes: str | None = None,
+    system_prompt: str | None = None,
+    ai_generated_at: str | None = None,
     confirmed: bool | None = None,
     source: str = "human",
     change_summary: str | None = None,
@@ -423,6 +461,10 @@ def save_workspace(
         ws["requirements_text"] = requirements_text
     if plan_notes is not None:
         ws["plan_notes"] = plan_notes
+    if system_prompt is not None:
+        ws["system_prompt"] = system_prompt
+    if ai_generated_at is not None:
+        ws["ai_generated_at"] = ai_generated_at
     if confirmed is not None:
         ws["confirmed"] = bool(confirmed)
         if confirmed:
@@ -443,6 +485,73 @@ def save_workspace(
     return ws
 
 
+def analyze_workspace_with_agent(
+    cfg: RuntimeConfig,
+    state_dir: Path,
+    loc_id: str,
+    project: str,
+    *,
+    agent_id: str = "cc",
+    agent_options: Mapping[str, Any] | None = None,
+    system_prompt: str | None = None,
+    harness_root: Path | None = None,
+    registry: Any = None,
+) -> dict[str, Any]:
+    """Invoke the configured Agent with a dedicated System Prompt to generate real AI requirement understanding & plan constraints."""
+    from .agents import AgentRegistry, inspect_agents
+
+    proj_path = cfg.resolve_project_file(project)
+    snap = _snapshot_xml(proj_path)
+    ws = load_workspace(state_dir, loc_id, project, snapshot=snap)
+    eff_sys_prompt = (system_prompt or ws.get("system_prompt") or DEFAULT_ANALYZE_SYSTEM_PROMPT).strip()
+
+    saved_agents = inspect_agents(state_dir).get("agents", {})
+    saved_opts = dict((saved_agents.get(agent_id) or {}).get("saved_overrides") or {})
+    merged = {**saved_opts, **dict(agent_options or {})}
+    timeout_s = float(merged.pop("timeout_s", 120.0) or 120.0)
+
+    digest = {
+        "project": snap["project"],
+        "libraries": snap["libraries"],
+        "canvas": snap["canvas"],
+        "detectors": snap["detectors"],
+        "routes": snap["routes"],
+        "environment_bindings": snap["env_bindings"],
+        "link_deps": snap["link_deps"],
+    }
+    prompt = (
+        f"[System Instructions]\n{eff_sys_prompt}\n\n"
+        f"[MVPlatform Project Digest]\n{json.dumps(digest, ensure_ascii=False, indent=2)}\n"
+    )
+    reg = registry or AgentRegistry()
+    adapter = reg.create(agent_id, **merged)
+    res = adapter.run_json(
+        prompt,
+        _ANALYZE_JSON_SCHEMA,
+        cwd=(harness_root or Path(__file__).resolve().parents[1]),
+        mcp_server_argv=None,
+        timeout_s=timeout_s,
+    )
+    if not res.ok or not isinstance(res.structured_output, Mapping):
+        raise RuntimeError(res.error or "Agent 未返回合法的结构化需求分析结果")
+
+    req_txt = str(res.structured_output.get("requirements_text") or "").strip()
+    plan_txt = str(res.structured_output.get("plan_notes") or "").strip()
+    updated = save_workspace(
+        state_dir,
+        loc_id,
+        project,
+        requirements_text=req_txt,
+        plan_notes=plan_txt,
+        system_prompt=eff_sys_prompt,
+        ai_generated_at=_now_iso(),
+        confirmed=False,
+        source="ai",
+        change_summary=f"AI ({agent_id}) 基于系统提示词生成工程需求理解与约束",
+    )
+    return {"ok": True, "agent": agent_id, "workspace": updated}
+
+
 def fast_project_summary(cfg: RuntimeConfig, loc_id: str, project: str) -> dict[str, Any]:
     """Single-pass fast project load for responsive UI project switching."""
     hr = detect_hot_reload(cfg, loc_id, project, check_live=False)
@@ -461,6 +570,7 @@ def fast_project_summary(cfg: RuntimeConfig, loc_id: str, project: str) -> dict[
         "routes": snap["routes"],
         "detectors": snap["detectors"],
         "tool_rois": snap["tool_rois"],
+        "image_sources": snap["image_sources"],
         "environment_bindings": snap["env_bindings"],
         "workspace": ws,
         "hot_reload": {
@@ -510,10 +620,12 @@ def collect_project_images(
     cfg: RuntimeConfig,
     project: str,
     *,
+    source_comp: str | None = None,
+    step_name: str | None = None,
     try_live: bool = False,
     agent_runs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Collect raw camera images, live/evidence processed images, ROI overlays, and Agent focus."""
+    """Collect raw camera images, step-scoped live processed images, ROI overlays, and Agent focus."""
     proj_path = cfg.resolve_project_file(project)
     snap = _snapshot_xml(proj_path)
 
@@ -525,29 +637,43 @@ def collect_project_images(
         try:
             base = hc.discover_base(cfg.exe_path, timeout=0.9)
             comps = hc.get_components(base)
-            preferred = [c for c in comps if c.startswith("图像检测器-")] + [
-                c for c in comps if c.startswith("虚拟相机") or "相机" in c
-            ]
-            for comp in preferred[:4]:
+            targets = [source_comp] if (source_comp and source_comp in comps) else (
+                [c for c in comps if c.startswith("图像检测器-")] + [c for c in comps if c.startswith("虚拟相机") or "相机" in c]
+            )
+            for comp in targets[:3]:
                 try:
-                    out_file = cfg.state_dir / "snaps" / f"{_safe_key(project)}_{_safe_key(comp)}.jpg"
+                    # Mirror MVPlatform ImageAttrDlg.cpp: select exact step on detector's "输出图像" before snapping
+                    if step_name and step_name != "__raw__" and comp.startswith("图像检测器-"):
+                        try:
+                            info = hc.get_component_info(base, comp)
+                            out_meta = info["by_name"].get("输出图像") or {}
+                            choices = [x for x in str(out_meta.get("range") or "").split(";") if x]
+                            if step_name in choices:
+                                hc.set_attributes_verified(base, [(f"{comp}.输出图像", step_name)])
+                        except Exception:
+                            pass
+                    out_file = cfg.state_dir / "snaps" / f"{_safe_key(project)}_{_safe_key(comp)}_{_safe_key(step_name or 'cur')}.jpg"
                     res = runtime_dom.snap(cfg, comp, out=str(out_file), wait=0.0)
                     if res.data.get("attrs"):
                         live_attrs[comp] = res.data["attrs"]
                     img_info = res.data.get("image")
                     if img_info and img_info.get("path"):
+                        step_tag = f" / {step_name}" if step_name and step_name != "__raw__" else ""
                         processed_images.append({
                             "path": img_info["path"],
                             "name": Path(img_info["path"]).name,
                             "component": comp,
+                            "step": step_name or img_info.get("attribute"),
                             "kind": "processed" if comp.startswith("图像检测器-") else "raw_live",
-                            "source": f"WebApi 实时抓帧 ({comp}.{img_info.get('attribute')})",
+                            "source": f"WebApi 实时抓帧 ({comp}{step_tag})",
                             "width": img_info.get("width"),
                             "height": img_info.get("height"),
                             "size_bytes": img_info.get("bytes"),
                             "attrs": res.data.get("attrs") or {},
                             "mtime": time.time(),
                         })
+                        if source_comp:
+                            break
                 except Exception as exc:
                     live_error = str(exc)
         except Exception as exc:
@@ -644,6 +770,7 @@ def collect_project_images(
         "images": all_images,
         "raw_images": raw_images,
         "processed_images": processed_images,
+        "image_sources": snap.get("image_sources") or [],
         "tool_rois": snap.get("tool_rois") or [],
         "agent_focus": {
             "summary": agent_summary,

@@ -14,15 +14,19 @@
     autoApprove: false,
     projectAbortCtrl: null,
     projectLoadSeq: 0,
+    stageMode: "chat",
     currentProjData: null,
     canvasScale: 1,
     canvasTx: 16,
     canvasTy: 16,
     canvasSelectedNode: null,
+    canvasSelectedToolIdx: 0,
     canvasLiveStatus: {},
     snapPayload: null,
     rawIdx: 0,
     procIdx: 0,
+    activeRoiTool: null,
+    roiEdits: {},
     lastBriefMarkdown: "",
     lastHotReload: null,
   };
@@ -452,6 +456,62 @@
     $("algo-modal").classList.remove("hidden");
   }
 
+  function switchStageMode(mode) {
+    state.stageMode = mode || "chat";
+    document.querySelectorAll("#stage-mode-switch .mode-pill").forEach((b) => {
+      b.classList.toggle("active", b.dataset.stageMode === state.stageMode);
+    });
+    ["chat", "canvas", "image"].forEach((m) => {
+      const el = $(`stage-${m}`);
+      if (el) el.classList.toggle("hidden", m !== state.stageMode);
+    });
+    if (state.stageMode === "canvas" && state.currentProjData) {
+      requestAnimationFrame(() => renderMvpCanvas(state.currentProjData, { fit: true }));
+    } else if (state.stageMode === "image" && state.selectedProject) {
+      loadGallery({ live: false });
+    }
+  }
+
+  function populateImageSelectors(projData) {
+    const srcSel = $("img-source-select");
+    const stepSel = $("img-step-select");
+    if (!srcSel || !stepSel) return;
+    const sources = (projData && projData.image_sources) || [];
+    const prevSrc = srcSel.value;
+    if (!sources.length) {
+      srcSel.innerHTML = `<option value="">（无图像源）</option>`;
+      stepSel.innerHTML = `<option value="">（无步骤）</option>`;
+      return;
+    }
+    srcSel.innerHTML = sources.map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join("");
+    if (prevSrc && sources.some((s) => s.id === prevSrc)) {
+      srcSel.value = prevSrc;
+    } else {
+      const firstDet = sources.find((s) => s.kind === "detector");
+      srcSel.value = (firstDet || sources[0]).id;
+    }
+    syncStepSelect();
+  }
+
+  function syncStepSelect() {
+    const srcSel = $("img-source-select");
+    const stepSel = $("img-step-select");
+    if (!srcSel || !stepSel) return;
+    const sources = (state.currentProjData && state.currentProjData.image_sources) || [];
+    const srcObj = sources.find((s) => s.id === srcSel.value) || sources[0];
+    if (!srcObj || !(srcObj.steps || []).length) {
+      stepSel.innerHTML = `<option value="">（无处理步骤）</option>`;
+      return;
+    }
+    const prevStep = stepSel.value;
+    stepSel.innerHTML = srcObj.steps.map((st) => `<option value="${esc(st.value)}">${esc(st.label)}</option>`).join("");
+    if (prevStep && srcObj.steps.some((st) => st.value === prevStep)) {
+      stepSel.value = prevStep;
+    } else if (srcObj.current_output && srcObj.steps.some((st) => st.value === srcObj.current_output)) {
+      stepSel.value = srcObj.current_output;
+    }
+  }
+
   async function selectProject(projName, locId = state.activeLocId) {
     if (locId && locId !== state.activeLocId) {
       state.activeLocId = locId;
@@ -477,7 +537,10 @@
     state.projectLoadSeq += 1;
     const mySeq = state.projectLoadSeq;
     state.canvasSelectedNode = null;
+    state.canvasSelectedToolIdx = 0;
     state.canvasLiveStatus = {};
+    state.roiEdits = {};
+    state.activeRoiTool = null;
 
     try {
       const q = locQuery();
@@ -486,9 +549,10 @@
       });
       if (state.projectLoadSeq !== mySeq) return;
       state.currentProjData = data;
+      populateImageSelectors(data);
       renderMvpCanvas(data, { fit: true });
       renderRequirementsPanel(data);
-      if ($("panel-images") && $("panel-images").classList.contains("active")) {
+      if (state.stageMode === "image") {
         loadGallery({ live: false });
       }
     } catch (err) {
@@ -514,11 +578,11 @@
       maxX = Math.max(maxX, n.x + n.w);
       maxY = Math.max(maxY, n.y + n.h);
     }
-    const vw = vp.clientWidth || 440;
-    const vh = vp.clientHeight || 360;
-    const bw = Math.max(120, maxX - minX + 48);
-    const bh = Math.max(100, maxY - minY + 48);
-    const scale = Math.min(1.25, Math.max(0.28, Math.min(vw / bw, vh / bh)));
+    const vw = vp.clientWidth || 680;
+    const vh = vp.clientHeight || 420;
+    const bw = Math.max(160, maxX - minX + 64);
+    const bh = Math.max(120, maxY - minY + 64);
+    const scale = Math.min(1.35, Math.max(0.32, Math.min(vw / bw, vh / bh)));
     state.canvasScale = scale;
     state.canvasTx = (vw - (maxX - minX) * scale) / 2 - minX * scale;
     state.canvasTy = (vh - (maxY - minY) * scale) / 2 - minY * scale;
@@ -532,35 +596,86 @@
       box.innerHTML = "";
       return;
     }
-    const toolsHtml = (node.tools || []).length
-      ? `<div class="muted" style="font-size:11.5px;margin-bottom:8px;">内置算子 (${node.tools.length})：${node.tools.map((t) => `<code>${esc(t)}</code>`).join(" ")}</div>`
+
+    const routes = (state.currentProjData && state.currentProjData.routes) || [];
+    const outRoutes = routes.filter((r) => String(r.source || "").startsWith(node.name + ":"));
+    const inRoutes = [];
+    for (const r of routes) {
+      for (const t of r.targets || []) {
+        if (String(t).startsWith(node.name + ":")) inRoutes.push(`${r.source} -> ${t}`);
+      }
+    }
+    const routeBlock = (inRoutes.length || outRoutes.length)
+      ? `<div class="muted" style="font-size:11.5px;margin-bottom:8px;">
+           ${inRoutes.length ? `<div>输入路由：<code>${esc(inRoutes.join(" | "))}</code></div>` : ""}
+           ${outRoutes.length ? `<div>输出路由：<code>${esc(outRoutes.map((r) => `${r.source} -> ${(r.targets || []).join(",")}`).join(" | "))}</code></div>` : ""}
+         </div>`
       : "";
-    const props = Object.entries(node.props || {});
-    const propRows = props.length
-      ? props.map(([k, v]) => `
+
+    const toolDetails = node.tool_details || [];
+    let toolTabsHtml = "";
+    let targetComp = node.name;
+    let targetProps = Object.entries(node.props || {});
+
+    if (toolDetails.length) {
+      const idx = Math.max(0, Math.min(state.canvasSelectedToolIdx || 0, toolDetails.length - 1));
+      state.canvasSelectedToolIdx = idx;
+      const curTool = toolDetails[idx];
+      toolTabsHtml = `
+        <div class="tool-tabs-row">
+          ${toolDetails.map((td, i) => `<button type="button" class="cat-pill ${i === idx ? "active" : ""}" data-canvas-tool-idx="${i}">${esc(td.name)}</button>`).join("")}
+        </div>`;
+      targetComp = curTool.name;
+      targetProps = Object.entries(curTool.raw_props || curTool.params || {});
+    }
+
+    const propRows = targetProps.length
+      ? targetProps.slice(0, 14).map(([k, v]) => `
           <div class="param-row" data-prop-row="${esc(k)}">
             <input type="text" class="input-clean" value="${esc(k)}" readonly />
             <input type="text" class="input-clean canvas-prop-val" data-prop-key="${esc(k)}" value="${esc(v)}" />
-            <button type="button" class="btn-soft btn-save-canvas-prop" data-prop-key="${esc(k)}">改参</button>
+            <button type="button" class="btn-soft btn-save-canvas-prop" data-target-comp="${esc(targetComp)}" data-prop-key="${esc(k)}">保存</button>
           </div>`).join("")
-      : `<div class="empty-note">该组件暂无可快捷修改参数（可在底部输入需求交由 Agent 调整）</div>`;
+      : `<div class="empty-note">该节点为纯路由/转发组件，无业务可调参数。</div>`;
 
     box.innerHTML = `
       <div class="card-head-row">
-        <h4>画布节点检视：${esc(node.name)}</h4>
-        <button type="button" class="mini-btn" id="btn-close-inspector">收起</button>
+        <h4>节点检视：${esc(node.name)}${toolDetails.length ? `（${toolDetails.length} 个算子工具）` : ""}</h4>
+        <div style="display:flex;gap:6px;">
+          ${node.is_detector ? `<button type="button" class="mini-btn" id="btn-jump-node-image">看该检测器图像</button>` : ""}
+          <button type="button" class="mini-btn" id="btn-close-inspector">收起</button>
+        </div>
       </div>
-      ${toolsHtml}
+      ${routeBlock}
+      ${toolTabsHtml}
       ${propRows}`;
     box.classList.remove("hidden");
+
+    const jumpBtn = $("btn-jump-node-image");
+    if (jumpBtn) {
+      jumpBtn.addEventListener("click", () => {
+        if ($("img-source-select")) {
+          $("img-source-select").value = node.name;
+          syncStepSelect();
+        }
+        switchStageMode("image");
+      });
+    }
     $("btn-close-inspector").addEventListener("click", () => {
       state.canvasSelectedNode = null;
       renderCanvasInspector(null);
       renderMvpCanvas(state.currentProjData, { fit: false });
     });
+    box.querySelectorAll("[data-canvas-tool-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.canvasSelectedToolIdx = Number(btn.dataset.canvasToolIdx || 0);
+        renderCanvasInspector(node);
+      });
+    });
     box.querySelectorAll(".btn-save-canvas-prop").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const key = btn.dataset.propKey;
+        const comp = btn.dataset.targetComp || node.name;
         const inp = box.querySelector(`.canvas-prop-val[data-prop-key="${CSS.escape(key)}"]`);
         if (!inp || !state.selectedProject) return;
         btn.disabled = true;
@@ -569,7 +684,7 @@
             method: "POST",
             body: JSON.stringify({
               loc_id: state.activeLocId,
-              component: node.name,
+              component: comp,
               property: key,
               value: inp.value,
             }),
@@ -577,11 +692,13 @@
           if (out.project_data) {
             state.currentProjData = out.project_data;
             renderMvpCanvas(out.project_data, { fit: false });
+            const refreshed = (out.project_data.canvas_nodes || []).find((x) => x.name === node.name);
+            if (refreshed) renderCanvasInspector(refreshed);
             renderRequirementsPanel(out.project_data);
           }
-          showToast(`已写入 ${node.name}.${key} = ${inp.value}`);
+          showToast(`已保存 ${comp}.${key} = ${inp.value}`);
         } catch (err) {
-          showToast(`改参失败：${err.message}`, true);
+          showToast(`保存失败：${err.message}`, true);
         } finally {
           btn.disabled = false;
         }
@@ -603,17 +720,16 @@
       return;
     }
 
-    // Use real MVPlatform XML coordinates; synthesize layout for any node lacking rect
+    // Mirror MVPlatform ComponentTrace.cpp: keep box clean with title + slot ports + compact badge (never overflow 10 tools)
     const layoutNodes = rawNodes.map((n, idx) => {
-      const r = n.rect || { x: 40 + (idx % 4) * 200, y: 60 + Math.floor(idx / 4) * 160, w: 120, h: 110 };
-      return { ...n, x: r.x, y: r.y, w: Math.max(96, r.w), h: Math.max(76, r.h) };
+      const r = n.rect || { x: 40 + (idx % 4) * 200, y: 60 + Math.floor(idx / 4) * 150, w: 120, h: 90 };
+      return { ...n, x: r.x, y: r.y, w: Math.max(88, r.w), h: Math.max(72, r.h) };
     });
     if (fit) fitCanvasBounds(layoutNodes);
 
     const posByName = Object.fromEntries(layoutNodes.map((n) => [n.name, n]));
     const slotColors = { "1": "#2563eb", "2": "#d97706", "3": "#059669", "6": "#7c3aed" };
 
-    // Draw orthogonal wire lines (real XML points first, fallback to route edges)
     const wirePaths = [];
     const wiredPairs = new Set();
     for (const w of wireLines) {
@@ -648,24 +764,46 @@
       }
     }
 
-    const nodeEls = layoutNodes.map((n) => {
+    const clips = [];
+    const nodeEls = layoutNodes.map((n, idx) => {
       const selected = state.canvasSelectedNode === n.name;
       const liveVal = state.canvasLiveStatus[n.name];
       const stroke = selected ? "var(--accent)" : (liveVal === false ? "var(--err)" : liveVal === true ? "var(--ok)" : "var(--border-strong)");
       const sw = selected ? 2.5 : 1.4;
-      const toolsChips = (n.tools || []).slice(0, 4).map((t, i) => `
-        <rect x="${n.x + 6}" y="${n.y + 30 + i * 17}" width="${Math.max(40, n.w - 12)}" height="14" rx="3" fill="var(--bg-hover)"/>
-        <text x="${n.x + 10}" y="${n.y + 40 + i * 17}" fill="var(--text-sec)" font-size="9.5">${esc(t.length > 13 ? t.slice(0, 12) + "…" : t)}</text>`).join("");
-      const moreTxt = (n.tools || []).length > 4
-        ? `<text x="${n.x + n.w / 2}" y="${n.y + n.h - 6}" text-anchor="middle" fill="var(--text-muted)" font-size="9">+${n.tools.length - 4} 算子</text>`
-        : "";
+      const clipId = `clip-node-${idx}`;
+      clips.push(`<clipPath id="${clipId}"><rect x="${n.x + 6}" y="${n.y + 4}" width="${Math.max(30, n.w - 12)}" height="${Math.max(30, n.h - 8)}" rx="4"/></clipPath>`);
+
+      // Left RecvSlot dots & Right SendSlot dots matching CComponentTrace::CaulcSlotRect
+      const recvList = n.recv_slots || [];
+      const sendList = n.send_slots || [];
+      const slotDots = [
+        ...recvList.map((sn, i) => {
+          const sy = n.y + (n.h / (recvList.length + 1)) * (i + 1) - 4;
+          return `<rect x="${n.x - 4}" y="${sy.toFixed(1)}" width="8" height="8" rx="1.5" fill="var(--bg-main)" stroke="var(--accent)" stroke-width="1.2"><title>接收槽: ${esc(sn)}</title></rect>`;
+        }),
+        ...sendList.map((sn, i) => {
+          const sy = n.y + (n.h / (sendList.length + 1)) * (i + 1) - 4;
+          return `<rect x="${n.x + n.w - 4}" y="${sy.toFixed(1)}" width="8" height="8" rx="1.5" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.2"><title>发送槽: ${esc(sn)}</title></rect>`;
+        }),
+      ].join("");
+
+      const badgeText = n.tools.length
+        ? `${n.tools.length} 个算子`
+        : (n.is_camera ? "相机输入" : (n.is_detector ? "透传检测" : "组件"));
+      const maxChars = Math.max(6, Math.floor((n.w - 12) / 9));
+      const shortName = n.name.length > maxChars ? `${n.name.slice(0, maxChars - 1)}…` : n.name;
+
       return `
         <g class="mvp-node" data-node="${esc(n.name)}" style="cursor:pointer;">
-          <title>${esc(n.name)}${n.tools.length ? " | 工具: " + n.tools.join(", ") : ""}</title>
+          <title>${esc(n.name)}${n.tools.length ? " | 算子: " + n.tools.join(", ") : ""}</title>
           <rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="8" fill="var(--bg-main)" stroke="${stroke}" stroke-width="${sw}"/>
           <rect x="${n.x}" y="${n.y}" width="${n.w}" height="24" rx="8" fill="${n.is_detector ? "var(--accent-soft)" : "var(--bg-card)"}"/>
-          <text x="${n.x + n.w / 2}" y="${n.y + 16}" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="600">${esc(n.name.length > 14 ? n.name.slice(0, 13) + "…" : n.name)}</text>
-          ${toolsChips}${moreTxt}
+          <g clip-path="url(#${clipId})">
+            <text x="${n.x + n.w / 2}" y="${n.y + 16}" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="600">${esc(shortName)}</text>
+            <rect x="${n.x + 10}" y="${n.y + Math.max(32, n.h / 2 - 4)}" width="${Math.max(36, n.w - 20)}" height="20" rx="10" fill="var(--bg-card)" stroke="var(--border)"/>
+            <text x="${n.x + n.w / 2}" y="${n.y + Math.max(45, n.h / 2 + 9)}" text-anchor="middle" fill="var(--text-sec)" font-size="10">${esc(badgeText)}</text>
+          </g>
+          ${slotDots}
         </g>`;
     }).join("");
 
@@ -673,7 +811,7 @@
       `<marker id="mvp-arrow-${st}" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M 0 0 L 7 3.5 L 0 7 z" fill="${col}"/></marker>`
     ).join("");
 
-    vp.innerHTML = `<svg id="mvp-canvas-svg"><defs>${markers}</defs><g id="mvp-canvas-world">${wirePaths.join("")}${nodeEls}</g></svg>`;
+    vp.innerHTML = `<svg id="mvp-canvas-svg"><defs>${markers}${clips.join("")}</defs><g id="mvp-canvas-world">${wirePaths.join("")}${nodeEls}</g></svg>`;
     applyCanvasTransform();
     if (meta) meta.textContent = `${projData.project} · ${layoutNodes.length} 组件 · ${wireLines.length || routes.length} 连线`;
 
@@ -682,6 +820,7 @@
         e.stopPropagation();
         const name = el.dataset.node;
         state.canvasSelectedNode = name;
+        state.canvasSelectedToolIdx = 0;
         renderCanvasInspector(posByName[name] || null);
         renderMvpCanvas(state.currentProjData, { fit: false });
       });
@@ -761,6 +900,9 @@
     const ws = projData.workspace || {};
     $("requirements-text").value = ws.requirements_text || "";
     $("plan-text").value = ws.plan_notes || "";
+    if ($("req-system-prompt") && ws.system_prompt !== undefined) {
+      $("req-system-prompt").value = ws.system_prompt || "";
+    }
     const badge = $("req-confirm-badge");
     if (badge) {
       badge.textContent = ws.confirmed ? `已确认 (${ws.confirmed_at || ""})` : "待确认";
@@ -770,22 +912,137 @@
     renderHotReloadBanner(projData.hot_reload || null);
   }
 
-  function _buildRoiSvg(imgItem, rois) {
+  function _getScopedRois(rois) {
+    const selSrc = $("img-source-select") ? $("img-source-select").value : "";
+    const filtered = (rois || []).filter((r) => r.roi && (!selSrc || !selSrc.startsWith("图像检测器-") || r.detector === selSrc));
+    return filtered.map((r) => state.roiEdits[r.tool] ? { ...r, roi: { ...state.roiEdits[r.tool] } } : r);
+  }
+
+  function renderRoiEditBar(rois) {
+    const bar = $("roi-edit-bar");
+    if (!bar) return;
+    const showRoi = $("chk-show-roi") ? $("chk-show-roi").checked : true;
+    const active = (rois || []).find((r) => r.tool === state.activeRoiTool) || (rois || [])[0];
+    if (!showRoi || !active || !active.roi) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    state.activeRoiTool = active.tool;
+    const b = active.roi;
+    const x2 = b.x + b.w, y2 = b.y + b.h;
+    const valStr = `(${b.x},${b.y}),(${x2},${y2})`;
+    bar.innerHTML = `
+      <div>
+        <strong>当前选中 ROI：</strong><code class="mono">${esc(active.tool)}</code>
+        <span class="mono" style="margin-left:8px;">区域位置 = <strong>${esc(valStr)}</strong> (${b.w}×${b.h})</span>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button type="button" class="btn-dark" id="btn-save-roi">保存 ROI 到工程</button>
+      </div>`;
+    bar.classList.remove("hidden");
+    $("btn-save-roi").addEventListener("click", async () => {
+      if (!state.selectedProject) return;
+      const btn = $("btn-save-roi");
+      btn.disabled = true;
+      try {
+        const out = await api(`/api/projects/${encodeURIComponent(state.selectedProject)}/prop`, {
+          method: "POST",
+          body: JSON.stringify({
+            loc_id: state.activeLocId,
+            component: active.tool,
+            property: "区域位置",
+            value: valStr,
+          }),
+        });
+        delete state.roiEdits[active.tool];
+        if (out.project_data) {
+          state.currentProjData = out.project_data;
+          if (state.snapPayload) state.snapPayload.tool_rois = out.project_data.tool_rois;
+          renderRequirementsPanel(out.project_data);
+        }
+        showToast(`已保存 ${active.tool} 区域位置 = ${valStr}`);
+      } catch (err) {
+        showToast(`保存 ROI 失败：${err.message}`, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  function _buildDraggableRois(imgItem, rois) {
     const showRoi = $("chk-show-roi") ? $("chk-show-roi").checked : true;
     if (!showRoi || !rois || !rois.length) return "";
-    const iw = imgItem.width || 640;
-    const ih = imgItem.height || 480;
-    const shapes = rois.filter((r) => r.roi).map((r, i) => {
-      const box = r.roi;
-      const color = i % 2 === 0 ? "#10b981" : "#f59e0b";
-      const pTxt = Object.entries(r.params || {}).filter(([k]) => k !== "区域位置").slice(0, 2).map(([k, v]) => `${k}:${v}`).join(" ");
-      const lbl = `${r.tool}${pTxt ? " (" + pTxt + ")" : ""}`;
+    const iw = Math.max(1, imgItem.width || 640);
+    const ih = Math.max(1, imgItem.height || 480);
+    return rois.filter((r) => r.roi).map((r) => {
+      const b = r.roi;
+      const isAct = r.tool === state.activeRoiTool;
+      const leftPct = (b.x / iw) * 100;
+      const topPct = (b.y / ih) * 100;
+      const wPct = (b.w / iw) * 100;
+      const hPct = (b.h / ih) * 100;
       return `
-        <rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="5 3"/>
-        <text x="${box.x + 2}" y="${Math.max(12, box.y - 4)}" fill="${color}" font-size="11" font-weight="600">${esc(lbl)}</text>`;
+        <div class="roi-box ${isAct ? "active" : ""}" data-roi-tool="${esc(r.tool)}" data-img-w="${iw}" data-img-h="${ih}"
+             style="left:${leftPct.toFixed(3)}%;top:${topPct.toFixed(3)}%;width:${wPct.toFixed(3)}%;height:${hPct.toFixed(3)}%;">
+          <span class="roi-box-label">${esc(r.tool)}</span>
+          <span class="roi-resize-handle" data-roi-resize="${esc(r.tool)}"></span>
+        </div>`;
     }).join("");
-    if (!shapes) return "";
-    return `<svg class="roi-overlay-svg" viewBox="0 0 ${iw} ${ih}" preserveAspectRatio="xMidYMid meet">${shapes}</svg>`;
+  }
+
+  function bindRoiInteractions(container, rois) {
+    container.querySelectorAll(".roi-box").forEach((boxEl) => {
+      boxEl.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const toolName = boxEl.dataset.roiTool;
+        state.activeRoiTool = toolName;
+        const iw = Number(boxEl.dataset.imgW || 640);
+        const ih = Number(boxEl.dataset.imgH || 480);
+        const stage = boxEl.closest(".roi-stage-inner");
+        const stageRect = stage ? stage.getBoundingClientRect() : null;
+        if (!stageRect || !stageRect.width || !stageRect.height) return;
+
+        const rObj = rois.find((x) => x.tool === toolName);
+        if (!rObj || !rObj.roi) return;
+        const orig = { ...rObj.roi };
+        const isResize = Boolean(e.target.dataset.roiResize);
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const scaleX = iw / stageRect.width;
+        const scaleY = ih / stageRect.height;
+
+        container.querySelectorAll(".roi-box").forEach((el) => el.classList.toggle("active", el.dataset.roiTool === toolName));
+
+        const onMove = (mv) => {
+          const dx = Math.round((mv.clientX - startX) * scaleX);
+          const dy = Math.round((mv.clientY - startY) * scaleY);
+          const next = { ...orig };
+          if (isResize) {
+            next.w = Math.max(12, Math.min(iw - orig.x, orig.w + dx));
+            next.h = Math.max(12, Math.min(ih - orig.y, orig.h + dy));
+          } else {
+            next.x = Math.max(0, Math.min(iw - orig.w, orig.x + dx));
+            next.y = Math.max(0, Math.min(ih - orig.h, orig.y + dy));
+          }
+          state.roiEdits[toolName] = next;
+          boxEl.style.left = `${((next.x / iw) * 100).toFixed(3)}%`;
+          boxEl.style.top = `${((next.y / ih) * 100).toFixed(3)}%`;
+          boxEl.style.width = `${((next.w / iw) * 100).toFixed(3)}%`;
+          boxEl.style.height = `${((next.h / ih) * 100).toFixed(3)}%`;
+          renderRoiEditBar(_getScopedRois(state.snapPayload?.tool_rois || []));
+        };
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          renderRoiEditBar(_getScopedRois(state.snapPayload?.tool_rois || []));
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+        renderRoiEditBar(_getScopedRois(state.snapPayload?.tool_rois || []));
+      });
+    });
   }
 
   function renderImageStage(title, items, idxKey, rois, emptyMsg) {
@@ -802,7 +1059,7 @@
     const cur = list[idx];
     const url = `/api/artifact?path=${encodeURIComponent(cur.path)}&t=${Math.floor((cur.mtime || 0) * 1000)}`;
     const dims = (cur.width && cur.height) ? `${cur.width}×${cur.height}` : "-";
-    const roiSvg = _buildRoiSvg(cur, rois);
+    const roiBoxes = _buildDraggableRois(cur, rois);
     const attrNote = cur.attrs && Object.keys(cur.attrs).length
       ? `<div class="mono" style="font-size:11px;color:var(--text-sec);">${esc(JSON.stringify(cur.attrs))}</div>`
       : "";
@@ -818,8 +1075,8 @@
         </div>
         <div class="roi-stage-wrap">
           <div class="roi-stage-inner">
-            <img src="${url}" alt="${esc(cur.name)}" title="点击放大查看原图" onclick="window.open('${url}','_blank')" />
-            ${roiSvg}
+            <img src="${url}" alt="${esc(cur.name)}" draggable="false" />
+            ${roiBoxes}
           </div>
         </div>
         <div class="mono muted" style="font-size:11px;word-break:break-all;">${esc(cur.source)} · ${esc(cur.name)} (${dims})</div>
@@ -829,31 +1086,8 @@
 
   function renderGalleryFrame() {
     const data = state.snapPayload || {};
-    const rois = data.tool_rois || [];
-    const focus = data.agent_focus || {};
-    const fSum = focus.summary || {};
-    const fCases = focus.cases || [];
-
-    const focusEl = $("agent-focus-card");
-    if (focusEl) {
-      if (fSum.run_id || fCases.length) {
-        const rateTxt = fSum.pass_rate != null ? `样本符合率 ${Math.round(fSum.pass_rate * 100)}%` : "";
-        const warnTxt = (fSum.warnings || []).join("；");
-        focusEl.innerHTML = `
-          <div class="card-head-row">
-            <h4>当前 Agent 关注焦点（${esc(fSum.run_id || "闭环记录")}）</h4>
-            <span class="status-chip ${chipClass(fSum.review_status)}">${esc(statusLabel(fSum.review_status))}</span>
-          </div>
-          <div style="font-size:12px;">目标：${esc(fSum.goal || "-")} ${rateTxt ? `· <strong>${esc(rateTxt)}</strong>` : ""}</div>
-          ${warnTxt ? `<div style="font-size:11.5px;color:var(--warn);margin-top:4px;">提示：${esc(warnTxt)}</div>` : ""}`;
-      } else if (rois.length) {
-        focusEl.innerHTML = `
-          <h4>工程检测 ROI 与阈值焦点（共 ${rois.length} 个算子区）</h4>
-          ${rois.slice(0, 5).map((r) => `<div class="mono" style="font-size:11.5px;margin-top:3px;"><strong>${esc(r.detector)} / ${esc(r.tool)}</strong>：${r.roi ? `ROI=(${r.roi.x},${r.roi.y},${r.roi.w}×${r.roi.h})` : ""} ${esc(JSON.stringify(r.params))}</div>`).join("")}`;
-      } else {
-        focusEl.innerHTML = `<div class="empty-note" style="padding:2px 0;">当前工程暂无 ROI/样本焦点（运行在线验证或添加检测工具后自动显示）。</div>`;
-      }
-    }
+    const rois = _getScopedRois(data.tool_rois || []);
+    renderRoiEditBar(rois);
 
     const layout = $("select-image-layout") ? $("select-image-layout").value : "compare";
     const rawList = data.raw_images || [];
@@ -865,7 +1099,10 @@
         blocks.push(renderImageStage("相机原图 / 输入样本", rawList, "rawIdx", rois, "未找到虚拟相机目录样本图"));
       }
       if (layout === "compare" || layout === "processed") {
-        blocks.push(renderImageStage("处理后图 / Agent 抓拍图", procList, "procIdx", rois, "暂无处理结果图（启动宿主运行后点「实时抓帧」获取输出图像）"));
+        const selSrc = $("img-source-select") ? $("img-source-select").value : "";
+        const selStep = $("img-step-select") ? $("img-step-select").value : "";
+        const title = selSrc ? `处理结果 (${selSrc} · ${selStep || "当前"})` : "处理后图 / 当前步输出";
+        blocks.push(renderImageStage(title, procList, "procIdx", rois, "暂无该步处理图（宿主在线时点「抓取该步图像」即可获取）"));
       }
       grid.innerHTML = blocks.join("");
       grid.querySelectorAll("[data-nav-key]").forEach((btn) => {
@@ -876,29 +1113,42 @@
           renderGalleryFrame();
         });
       });
+      bindRoiInteractions(grid, rois);
     }
 
-    const attrs = data.live_attrs || {};
-    const attrKeys = Object.keys(attrs);
-    $("image-attrs").innerHTML = attrKeys.length
-      ? `<pre class="brief-md">${esc(JSON.stringify(attrs, null, 2))}</pre>`
-      : (data.live_error ? `<div style="color:var(--warn);">提示：${esc(data.live_error)}</div>` : `<div class="muted">宿主未运行或暂无实时属性返回值（已显示离线 ROI 与参数标注）</div>`);
+    const attrsEl = $("image-attrs");
+    if (attrsEl) {
+      const attrs = data.live_attrs || {};
+      const attrKeys = Object.keys(attrs);
+      if (attrKeys.length) {
+        attrsEl.style.display = "block";
+        attrsEl.innerHTML = `<h4>当前图像源实时属性</h4><pre class="brief-md">${esc(JSON.stringify(attrs, null, 2))}</pre>`;
+      } else if (data.live_error) {
+        attrsEl.style.display = "block";
+        attrsEl.innerHTML = `<div style="color:var(--warn);font-size:12px;">抓帧提示：${esc(data.live_error)}</div>`;
+      } else {
+        attrsEl.style.display = "none";
+        attrsEl.innerHTML = "";
+      }
+    }
   }
 
   async function loadGallery({ live = false } = {}) {
     const proj = state.selectedProject;
     if (!proj) { showToast("请先选择一个工程", true); return; }
-    if ($("image-attrs")) $("image-attrs").textContent = live ? "正在从宿主 WebApi 抓帧并读取实时属性..." : "正在加载对比图像与 ROI...";
     try {
       const params = new URLSearchParams({ project: proj, live: live ? "1" : "0" });
       if (state.activeLocId) params.set("loc_id", state.activeLocId);
+      const srcVal = $("img-source-select") ? $("img-source-select").value : "";
+      const stepVal = $("img-step-select") ? $("img-step-select").value : "";
+      if (srcVal) params.set("source", srcVal);
+      if (stepVal) params.set("step", stepVal);
       const data = await api(`/api/snap?${params.toString()}`);
       state.snapPayload = data;
       state.rawIdx = 0;
       state.procIdx = 0;
       renderGalleryFrame();
     } catch (err) {
-      if ($("image-attrs")) $("image-attrs").textContent = `加载失败: ${err.message}`;
       showToast(`图像加载失败: ${err.message}`, true);
     }
   }
@@ -1255,6 +1505,7 @@
         loc_id: state.activeLocId,
         requirements_text: $("requirements-text").value,
         plan_notes: $("plan-text").value,
+        system_prompt: $("req-system-prompt") ? $("req-system-prompt").value : undefined,
         confirmed,
       }),
     });
@@ -1266,6 +1517,43 @@
     }
     renderChangelog(ws.changelog || []);
     return ws;
+  }
+
+  async function runAiAnalyze() {
+    const proj = state.selectedProject;
+    if (!proj) { showToast("请先选择一个工程", true); return; }
+    const btn = $("btn-ai-analyze");
+    const oldTxt = btn.textContent;
+    btn.textContent = "AI 分析中...";
+    btn.disabled = true;
+    try {
+      const agentOptions = {};
+      const mVal = $("select-agent-model").value;
+      if (mVal) agentOptions.model = mVal;
+      const eKey = $("select-agent-effort").dataset.fieldKey;
+      const eVal = $("select-agent-effort").value;
+      if (eKey && eVal) agentOptions[eKey] = eVal;
+
+      const out = await api(`/api/projects/${encodeURIComponent(proj)}/ai-analyze`, {
+        method: "POST",
+        body: JSON.stringify({
+          loc_id: state.activeLocId,
+          agent: $("select-agent").value,
+          agent_options: agentOptions,
+          system_prompt: $("req-system-prompt") ? $("req-system-prompt").value.trim() : undefined,
+        }),
+      });
+      const ws = out.workspace || {};
+      $("requirements-text").value = ws.requirements_text || "";
+      $("plan-text").value = ws.plan_notes || "";
+      renderChangelog(ws.changelog || []);
+      showToast(`已由 ${out.agent} 生成 AI 需求理解与方案约束`);
+    } catch (err) {
+      showToast(`AI 分析失败：${err.message}`, true);
+    } finally {
+      btn.textContent = oldTxt;
+      btn.disabled = false;
+    }
   }
 
   async function scanLocations() {
@@ -1360,11 +1648,11 @@
     }
   });
 
+  document.querySelectorAll("#stage-mode-switch .mode-pill").forEach((btn) => {
+    btn.addEventListener("click", () => switchStageMode(btn.dataset.stageMode));
+  });
   document.querySelectorAll("#right-menu .rtab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      switchRightPanel(btn.dataset.panel);
-      if (btn.dataset.panel === "images" && state.selectedProject) loadGallery({ live: false });
-    });
+    btn.addEventListener("click", () => switchRightPanel(btn.dataset.panel));
   });
   document.querySelectorAll("#algo-cat-pills .cat-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1422,6 +1710,8 @@
   });
 
   $("btn-close-algo").addEventListener("click", () => $("algo-modal").classList.add("hidden"));
+  $("btn-ai-analyze").addEventListener("click", runAiAnalyze);
+  $("btn-toggle-sysprompt").addEventListener("click", () => $("sysprompt-box").classList.toggle("hidden"));
   $("btn-run-diagnose").addEventListener("click", runDiagnose);
   $("btn-export-share").addEventListener("click", exportShare);
   $("btn-save-workspace").addEventListener("click", async () => {
@@ -1430,6 +1720,7 @@
   });
   $("btn-confirm-requirements").addEventListener("click", async () => {
     await saveWorkspaceEdits({ confirmed: true });
+    switchStageMode("chat");
     if ($("input-goal").value.trim()) {
       showToast("已确认需求与约束，正带着人工修订进入 Harness 下一阶段...");
       $("run-form").requestSubmit();
@@ -1447,6 +1738,7 @@
     });
     if (out.project_data) {
       state.currentProjData = out.project_data;
+      populateImageSelectors(out.project_data);
       renderMvpCanvas(out.project_data, { fit: false });
       renderRequirementsPanel(out.project_data);
     } else {
@@ -1462,6 +1754,12 @@
     $("plan-text").value = cur ? `${cur}\n[MVP热更新] ${txt}` : `[MVP热更新] ${txt}`;
     showToast("已将 MVP 改动摘要追加到方案要点");
   });
+  $("img-source-select").addEventListener("change", () => {
+    syncStepSelect();
+    state.activeRoiTool = null;
+    loadGallery({ live: false });
+  });
+  $("img-step-select").addEventListener("change", () => renderGalleryFrame());
   $("btn-snap-latest").addEventListener("click", snapLatestImage);
   $("btn-snap-refresh").addEventListener("click", () => loadGallery({ live: false }));
   $("select-image-layout").addEventListener("change", renderGalleryFrame);
