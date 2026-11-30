@@ -142,13 +142,9 @@
                     <button type="button" class="pill-btn" id="btn-toggle-adv" title="设置目标工程名、参考工程及软约束">
                       <span>+ 配置工程</span>
                     </button>
-                    <select id="select-agent" class="inline-select" title="切换底层规划智能体">
-                      <option value="cc">Claude Code (cc)</option>
-                      <option value="pi">Pi (pi)</option>
-                      <option value="opencode">OpenCode</option>
-                    </select>
-                    <select id="select-agent-model" class="inline-select" title="模型（继承原生或指定）"></select>
-                    <select id="select-agent-effort" class="inline-select" title="推理深度 (effort/thinking)"></select>
+                    <span class="badge mono" id="badge-pi-engine" title="底层规划智能体固定为 Pi（随桌面端发布）">引擎: Pi</span>
+                    <select id="select-agent-model" class="inline-select" title="Pi 模型（读取 ~/.pi/agent/models-store.json）"></select>
+                    <select id="select-agent-effort" class="inline-select" title="Pi 思考深度 (--thinking)"></select>
                     <select id="select-mode" class="inline-select" title="执行模式">
                       <option value="apply">写入（待人工确认）</option>
                       <option value="live">在线验证（待确认）</option>
@@ -346,7 +342,9 @@
         <button type="button" class="snav-item active" data-stab="general">通用策略</button>
         <button type="button" class="snav-item" data-stab="locations">MVP 位置管理</button>
         <button type="button" class="snav-item" data-stab="appearance">外观主题</button>
-        <button type="button" class="snav-item" data-stab="agents">智能体引擎</button>
+        <button type="button" class="snav-item" data-stab="agents">Pi 智能体</button>
+        <button type="button" class="snav-item" data-stab="pipeline">流程编排</button>
+        <button type="button" class="snav-item" data-stab="prompts">提示词管理</button>
       </aside>
       <div class="settings-main">
         <div class="settings-head">
@@ -413,17 +411,44 @@
           </div>
 
           <div class="stab-pane" id="stab-agents">
-            <div class="setting-label">选择与配置底层智能体（直接复用原生能力）</div>
-            <div class="setting-sub" style="margin-bottom:10px;">自动读取本机原生配置文件与模型列表，下方展示该智能体全部可配置参数，支持按需覆盖或同步写回原生配置。</div>
-            <div class="layout-cards-3" id="agent-cards-list"></div>
+            <div class="setting-label">Pi 智能体全量能力配置</div>
+            <div class="setting-sub" style="margin-bottom:10px;">底层已固定为 Pi（随桌面版打包发布），自动读取本机 <code>~/.pi/agent/models-store.json</code> 与鉴权状态，全部原生参数均可配置。</div>
             <div id="agent-native-summary" class="card" style="margin-bottom:12px;"></div>
             <form id="agent-config-form" class="panel-stack">
               <div id="agent-fields-container" class="agent-fields-grid"></div>
               <div class="panel-toolbar" style="margin-top:8px;">
-                <label class="chk"><input type="checkbox" id="chk-sync-native" /> 同时写回底层原生配置（如 ~/.claude/settings.json）</label>
-                <button type="submit" class="btn-dark">保存智能体配置</button>
+                <label class="chk"><input type="checkbox" id="chk-sync-native" /> 同时将 API Key 同步写入 ~/.pi/agent/auth.json</label>
+                <button type="submit" class="btn-dark">保存 Pi 配置</button>
               </div>
             </form>
+          </div>
+
+          <div class="stab-pane" id="stab-pipeline">
+            <div class="panel-toolbar">
+              <div>
+                <div class="setting-label" style="margin-bottom:2px;">Harness 模块化业务循环编排</div>
+                <div class="setting-sub">按需启停阶段、调整执行顺序并修改阶段参数，配置持久化保存并在下一次闭环立即生效。</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-shrink:0;">
+                <button type="button" class="btn-soft" id="btn-pipeline-reset">恢复默认</button>
+                <button type="button" class="btn-dark" id="btn-pipeline-save">保存流程编排</button>
+              </div>
+            </div>
+            <div id="pipeline-stages-list" class="panel-stack"></div>
+          </div>
+
+          <div class="stab-pane" id="stab-prompts">
+            <div class="panel-toolbar">
+              <div>
+                <div class="setting-label" style="margin-bottom:2px;">Harness 全量内置提示词自由编辑</div>
+                <div class="setting-sub">集中管理蓝图规划、修复反馈、参数试调、需求提炼与 Pi 全局附加提示词，支持保留占位符变量。</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-shrink:0;">
+                <button type="button" class="btn-soft" id="btn-prompts-reset">全部恢复默认</button>
+                <button type="button" class="btn-dark" id="btn-prompts-save">保存全部提示词</button>
+              </div>
+            </div>
+            <div id="prompts-editor-list" class="panel-stack"></div>
           </div>
         </div>
       </div>

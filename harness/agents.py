@@ -17,9 +17,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
+HARNESS_DIR = Path(__file__).resolve().parents[1]
+BUNDLED_PI_CLI = HARNESS_DIR / "runtime" / "pi" / "cli.js"
 DEFAULT_PI_BUNDLE = Path(
     r"D:\vision_work\bin_win64\VisionCLI\pi\.runtime\node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js"
 )
+
+
+def resolve_pi_bundle(explicit: str | Path | None = None) -> Path | None:
+    """Resolve Pi CLI entrypoint across desktop-bundled runtime, dev repo bundle, or PATH."""
+    candidates: list[Path] = []
+    if explicit:
+        candidates.append(Path(explicit))
+    candidates.extend([BUNDLED_PI_CLI, DEFAULT_PI_BUNDLE])
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    found = shutil.which("pi")
+    return Path(found) if found else None
 
 
 @dataclass(frozen=True)
@@ -234,7 +249,7 @@ class ClaudeCodeAgent:
 
 
 class PiAgent:
-    """Adapter for Pi coding agent over LF-delimited JSONL RPC."""
+    """First-class adapter for Pi coding agent over LF-delimited JSONL RPC."""
 
     name = "pi"
 
@@ -244,20 +259,107 @@ class PiAgent:
         bundle_path: str | Path | None = None,
         provider: str | None = None,
         model: str | None = None,
+        api_key: str | None = None,
         thinking: str = "low",
         offline: bool = False,
         tools: str = "read",
+        exclude_tools: str | None = None,
         agent_dir: str | None = None,
+        session_dir: str | Path | None = None,
+        session_id: str | None = None,
+        session_mode: str = "ephemeral",
+        enable_skills: bool = True,
+        skill_path: str | Path | None = None,
+        enable_mcp: bool = True,
+        enable_extensions: bool = True,
+        extension_paths: list[str] | str | None = None,
+        no_context_files: bool = False,
+        system_prompt: str | None = None,
         append_system_prompt: str | None = None,
     ) -> None:
-        self.bundle_path = Path(bundle_path) if bundle_path else DEFAULT_PI_BUNDLE
+        resolved = resolve_pi_bundle(bundle_path)
+        self.bundle_path = Path(bundle_path) if bundle_path else (resolved or DEFAULT_PI_BUNDLE)
         self.provider = provider or None
         self.model = model or None
+        self.api_key = api_key or None
         self.thinking = thinking or "low"
         self.offline = bool(offline)
         self.tools = tools or "read"
+        self.exclude_tools = exclude_tools or None
         self.agent_dir = agent_dir or None
+        self.session_dir = str(session_dir) if session_dir else None
+        self.session_id = session_id or None
+        self.session_mode = session_mode or "ephemeral"
+        self.enable_skills = bool(enable_skills)
+        self.skill_path = str(skill_path) if skill_path else None
+        self.enable_mcp = bool(enable_mcp)
+        self.enable_extensions = bool(enable_extensions)
+        if isinstance(extension_paths, str):
+            self.extension_paths = [x.strip() for x in extension_paths.split(",") if x.strip()]
+        else:
+            self.extension_paths = list(extension_paths or [])
+        self.no_context_files = bool(no_context_files)
+        self.system_prompt = system_prompt or None
         self.append_system_prompt = append_system_prompt or None
+
+    def _build_cmd(self, node: str, cwd: Path, mcp_server_argv: list[str] | None) -> list[str]:
+        cmd = [
+            node,
+            str(self.bundle_path),
+            "--mode",
+            "rpc",
+            "--thinking",
+            self.thinking,
+            "--tools",
+            self.tools,
+        ]
+        if self.session_mode == "project" and self.session_dir:
+            Path(self.session_dir).mkdir(parents=True, exist_ok=True)
+            cmd.extend(["--session-dir", self.session_dir])
+            if self.session_id:
+                cmd.extend(["--session-id", self.session_id])
+        else:
+            cmd.append("--no-session")
+
+        if self.provider:
+            cmd.extend(["--provider", self.provider])
+        if self.model:
+            cmd.extend(["--model", self.model])
+        if self.api_key:
+            cmd.extend(["--api-key", self.api_key])
+        if self.exclude_tools:
+            cmd.extend(["--exclude-tools", self.exclude_tools])
+        if self.offline:
+            cmd.append("--offline")
+        if self.agent_dir:
+            cmd.extend(["--agent-dir", self.agent_dir])
+        if self.no_context_files:
+            cmd.append("--no-context-files")
+        if not self.enable_mcp:
+            cmd.append("--no-mcp")
+
+        if self.enable_skills:
+            skill_target = Path(self.skill_path) if self.skill_path else (cwd / "skills" / "vcli" / "SKILL.md")
+            if skill_target.exists():
+                cmd.extend(["--skill", str(skill_target)])
+        else:
+            cmd.append("--no-skills")
+
+        if self.enable_extensions:
+            default_ext = cwd / ".pi" / "extensions" / "vision_cli.ts"
+            ext_list = list(self.extension_paths)
+            if not ext_list and default_ext.is_file():
+                ext_list.append(str(default_ext))
+            for ext in ext_list:
+                cmd.extend(["--extension", ext])
+        else:
+            cmd.append("--no-extensions")
+
+        if self.system_prompt:
+            cmd.extend(["--system-prompt", self.system_prompt])
+        if self.append_system_prompt:
+            cmd.extend(["--append-system-prompt", self.append_system_prompt])
+        return cmd
 
     def run_json(
         self,
@@ -279,33 +381,16 @@ class PiAgent:
             f"Return ONLY a single valid JSON object matching this JSON Schema (no markdown fences):\n"
             f"{json.dumps(dict(schema), ensure_ascii=False)}"
         )
-        cmd = [
-            node,
-            str(self.bundle_path),
-            "--mode",
-            "rpc",
-            "--no-session",
-            "--approve",
-            "--thinking",
-            self.thinking,
-            "--tools",
-            self.tools,
-        ]
-        if self.provider:
-            cmd.extend(["--provider", self.provider])
-        if self.model:
-            cmd.extend(["--model", self.model])
-        if self.offline:
-            cmd.append("--offline")
-        if self.agent_dir:
-            cmd.extend(["--agent-dir", self.agent_dir])
-        if self.append_system_prompt:
-            cmd.extend(["--append-system-prompt", self.append_system_prompt])
+        cmd = self._build_cmd(node, cwd, mcp_server_argv)
+        env = os.environ.copy()
+        env.setdefault("VISIONCLI_ROOT", str(cwd))
+        env.setdefault("VISIONCLI_PYTHON", sys.executable)
 
         started = time.monotonic()
         proc = subprocess.Popen(
             cmd,
             cwd=str(cwd),
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -483,7 +568,7 @@ class AgentRegistry:
     def register(self, name: str, factory: Callable[..., AgentAdapter]) -> None:
         self._factories[name.lower()] = factory
 
-    def create(self, name: str = "cc", **kwargs: Any) -> AgentAdapter:
+    def create(self, name: str = "pi", **kwargs: Any) -> AgentAdapter:
         key = name.strip().lower()
         if key not in self._factories:
             raise ValueError(f"unsupported agent {name!r}; available: {', '.join(sorted(self._factories))}")
@@ -529,167 +614,117 @@ def _load_saved_agent_configs(state_dir: Path | None) -> dict[str, dict[str, Any
         return {}
 
 
-def inspect_agents(state_dir: Path | None = None) -> dict[str, Any]:
-    """Inspect underlying cc/pi/opencode binaries, safe native settings, and all configurable fields."""
+def runtime_agent_options(state_dir: Path, agent_id: str = "pi") -> dict[str, Any]:
+    """Load saved runtime options for agent invocation (including secrets for CLI execution)."""
+    raw = _load_saved_agent_configs(state_dir).get(agent_id)
+    return dict(raw) if isinstance(raw, Mapping) else {}
+
+
+def _pi_agent_dir(explicit: str | None = None) -> Path:
+    if explicit and explicit.strip():
+        return Path(explicit.strip())
+    return Path.home() / ".pi" / "agent"
+
+
+def _read_pi_native(agent_dir: str | None = None) -> dict[str, Any]:
+    adir = _pi_agent_dir(agent_dir)
+    models_file = adir / "models-store.json"
+    auth_file = adir / "auth.json"
+    providers: list[str] = []
+    model_choices: list[str] = []
+    if models_file.is_file():
+        try:
+            raw = json.loads(models_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for prov, pinfo in raw.items():
+                    providers.append(str(prov))
+                    mods = (pinfo or {}).get("models") if isinstance(pinfo, dict) else {}
+                    if isinstance(mods, dict):
+                        for mid in list(mods.keys())[:20]:
+                            model_choices.append(f"{prov}/{mid}")
+                    elif isinstance(mods, list):
+                        for m in mods[:20]:
+                            if isinstance(m, dict) and m.get("id"):
+                                model_choices.append(f"{prov}/{m['id']}")
+        except Exception:
+            pass
+    auth_providers: list[str] = []
+    if auth_file.is_file():
+        try:
+            araw = json.loads(auth_file.read_text(encoding="utf-8"))
+            if isinstance(araw, dict):
+                # Expose ONLY configured provider names, never secrets!
+                auth_providers = [str(k) for k, v in araw.items() if v]
+        except Exception:
+            pass
+    return {
+        "agent_dir": str(adir),
+        "providers": providers,
+        "models": model_choices,
+        "auth_providers": auth_providers,
+    }
+
+
+def inspect_agents(state_dir: Path | None = None, *, include_legacy: bool = False) -> dict[str, Any]:
+    """Inspect bundled Pi runtime, native models/auth status, and full Pi capabilities."""
     saved = _load_saved_agent_configs(state_dir)
-
-    # 1. Claude Code
-    cc_exe = shutil.which("claude.cmd") or shutil.which("claude")
-    cc_native = _read_claude_native()
-    cc_model = str(cc_native.get("model") or "")
-    cc_perm = str(((cc_native.get("permissions") or {}).get("defaultMode")) or "bypassPermissions")
-    cc_ms = cc_native.get("modelSettings") or {}
-    cc_env = cc_native.get("env") or {}
-    cc_model_choices = [m for m in [
-        cc_model,
-        *list(cc_ms.keys()),
-        *[str(cc_env.get(k) or "") for k in (
-            "ANTHROPIC_DEFAULT_SONNET_MODEL",
-            "ANTHROPIC_DEFAULT_OPUS_MODEL",
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-            "ANTHROPIC_DEFAULT_FABLE_MODEL",
-        )],
-        "sonnet",
-        "opus",
-        "haiku",
-    ] if m]
-    cc_model_choices = list(dict.fromkeys(cc_model_choices))
-    cc_effort_native = ""
-    base_model_key = cc_model.split("[", 1)[0]
-    if isinstance(cc_ms.get(base_model_key), dict):
-        cc_effort_native = str(cc_ms[base_model_key].get("effortLevel") or "")
-    cc_saved = dict(saved.get("cc") or {})
-
-    # 2. Pi Coding Agent
-    pi_node = shutil.which("node")
-    pi_bundle_ok = DEFAULT_PI_BUNDLE.is_file()
     pi_saved = dict(saved.get("pi") or {})
+    # Never echo raw stored API key back to UI; replace with boolean indicator
+    pi_has_saved_key = bool(pi_saved.get("api_key"))
+    pi_safe_saved = {k: ("" if k == "api_key" else v) for k, v in pi_saved.items()}
 
-    # 3. OpenCode
-    oc_exe = shutil.which("opencode.cmd") or shutil.which("opencode")
-    oc_saved = dict(saved.get("opencode") or {})
+    pi_node = shutil.which("node")
+    resolved_bundle = resolve_pi_bundle(pi_safe_saved.get("bundle_path") or None)
+    pi_bundle_ok = bool(resolved_bundle and resolved_bundle.is_file())
+    pi_native = _read_pi_native(pi_safe_saved.get("agent_dir") or None)
+    ext_ready = (HARNESS_DIR / ".pi" / "extensions" / "vision_cli.ts").is_file()
+    skill_ready = (HARNESS_DIR / "skills" / "vcli" / "SKILL.md").is_file()
 
-    agents = {
-        "cc": {
-            "id": "cc",
-            "label": "Claude Code (cc)",
-            "installed": bool(cc_exe),
-            "executable": cc_exe,
-            "native_config_path": str(_claude_settings_path()),
+    agents: dict[str, Any] = {
+        "pi": {
+            "id": "pi",
+            "label": "Pi 智能体引擎 (内置打包可发布)",
+            "installed": bool(pi_node and pi_bundle_ok),
+            "executable": str(resolved_bundle) if pi_bundle_ok else None,
+            "native_config_path": pi_native["agent_dir"],
             "native_summary": {
-                "model": cc_model or "(系统默认)",
-                "permission_mode": cc_perm,
-                "effort": cc_effort_native or "(默认)",
-                "plugins": [k for k, v in (cc_native.get("enabledPlugins") or {}).items() if v],
+                "node": bool(pi_node),
+                "bundle_exists": pi_bundle_ok,
+                "bundled_desktop_ready": BUNDLED_PI_CLI.is_file() or pi_bundle_ok,
+                "vision_extension": ext_ready,
+                "vision_skills": skill_ready,
+                "providers": pi_native["providers"],
+                "auth_ready": bool(pi_native["auth_providers"] or pi_has_saved_key),
+                "auth_providers": pi_native["auth_providers"],
             },
-            "saved_overrides": cc_saved,
+            "saved_overrides": pi_safe_saved,
             "fields": [
+                {
+                    "key": "provider",
+                    "label": "模型服务商 (--provider)",
+                    "type": "combobox",
+                    "options": pi_native["providers"] or ["deepseek", "anthropic", "openai"],
+                    "native_default": "",
+                    "value": pi_safe_saved.get("provider", ""),
+                    "placeholder": "如 deepseek / anthropic",
+                },
                 {
                     "key": "model",
                     "label": "模型 (--model)",
                     "type": "combobox",
-                    "options": cc_model_choices,
-                    "native_default": cc_model,
-                    "value": cc_saved.get("model", ""),
-                    "placeholder": f"继承原生: {cc_model or '默认'}",
+                    "options": pi_native["models"],
+                    "native_default": (pi_native["models"][0] if pi_native["models"] else ""),
+                    "value": pi_safe_saved.get("model", ""),
+                    "placeholder": "如 deepseek/deepseek-flash",
                     "quick_bar": True,
                 },
                 {
-                    "key": "effort",
-                    "label": "推理深度 (--effort)",
-                    "type": "select",
-                    "options": ["", "low", "medium", "high", "xhigh", "max"],
-                    "native_default": cc_effort_native,
-                    "value": cc_saved.get("effort", ""),
-                    "quick_bar": True,
-                },
-                {
-                    "key": "permission_mode",
-                    "label": "权限模式 (--permission-mode)",
-                    "type": "select",
-                    "options": ["bypassPermissions", "acceptEdits", "auto", "dontAsk", "manual", "plan"],
-                    "native_default": cc_perm,
-                    "value": cc_saved.get("permission_mode", cc_perm),
-                },
-                {
-                    "key": "fallback_model",
-                    "label": "回退模型 (--fallback-model)",
-                    "type": "text",
+                    "key": "api_key",
+                    "label": "API Key (--api-key，仅写入不回显)",
+                    "type": "password",
                     "native_default": "",
-                    "value": cc_saved.get("fallback_model", ""),
-                    "placeholder": "如 sonnet,haiku",
-                },
-                {
-                    "key": "autocompact",
-                    "label": "自动压缩窗口 (--autocompact)",
-                    "type": "text",
-                    "native_default": "",
-                    "value": cc_saved.get("autocompact", ""),
-                    "placeholder": "auto 或 200k",
-                },
-                {
-                    "key": "max_budget_usd",
-                    "label": "单次预算上限 USD (--max-budget-usd)",
-                    "type": "text",
-                    "native_default": "",
-                    "value": cc_saved.get("max_budget_usd", ""),
-                    "placeholder": "可选，如 1.5",
-                },
-                {
-                    "key": "timeout_s",
-                    "label": "单轮规划超时 (秒)",
-                    "type": "number",
-                    "native_default": 180,
-                    "value": cc_saved.get("timeout_s", 180),
-                },
-                {
-                    "key": "strict_mcp",
-                    "label": "严格隔离只读 MCP (--strict-mcp-config)",
-                    "type": "boolean",
-                    "native_default": True,
-                    "value": cc_saved.get("strict_mcp", True),
-                },
-                {
-                    "key": "bare",
-                    "label": "极简模式跳过插件/hooks (--bare)",
-                    "type": "boolean",
-                    "native_default": False,
-                    "value": cc_saved.get("bare", False),
-                },
-                {
-                    "key": "append_system_prompt",
-                    "label": "附加系统提示词 (--append-system-prompt)",
-                    "type": "textarea",
-                    "native_default": "",
-                    "value": cc_saved.get("append_system_prompt", ""),
-                },
-            ],
-        },
-        "pi": {
-            "id": "pi",
-            "label": "Pi 智能体 (pi)",
-            "installed": bool(pi_node and pi_bundle_ok),
-            "executable": str(DEFAULT_PI_BUNDLE) if pi_bundle_ok else None,
-            "native_config_path": str(Path.home() / ".pi"),
-            "native_summary": {"node": bool(pi_node), "bundle_exists": pi_bundle_ok},
-            "saved_overrides": pi_saved,
-            "fields": [
-                {
-                    "key": "provider",
-                    "label": "服务商 (--provider)",
-                    "type": "text",
-                    "native_default": "",
-                    "value": pi_saved.get("provider", ""),
-                    "placeholder": "如 openai / deepseek / anthropic",
-                },
-                {
-                    "key": "model",
-                    "label": "模型 (--model)",
-                    "type": "text",
-                    "native_default": "",
-                    "value": pi_saved.get("model", ""),
-                    "placeholder": "provider/model-id",
-                    "quick_bar": True,
+                    "value": "",
+                    "placeholder": "已配置密钥（留空保持不变）" if (pi_has_saved_key or pi_native["auth_providers"]) else "输入服务商 API Key",
                 },
                 {
                     "key": "thinking",
@@ -697,7 +732,7 @@ def inspect_agents(state_dir: Path | None = None) -> dict[str, Any]:
                     "type": "select",
                     "options": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
                     "native_default": "low",
-                    "value": pi_saved.get("thinking", "low"),
+                    "value": pi_safe_saved.get("thinking", "low"),
                     "quick_bar": True,
                 },
                 {
@@ -705,39 +740,116 @@ def inspect_agents(state_dir: Path | None = None) -> dict[str, Any]:
                     "label": "工具白名单 (--tools)",
                     "type": "text",
                     "native_default": "read",
-                    "value": pi_saved.get("tools", "read"),
+                    "value": pi_safe_saved.get("tools", "read"),
+                    "placeholder": "read 或 read,bash,edit,write",
+                },
+                {
+                    "key": "exclude_tools",
+                    "label": "禁用工具黑名单 (--exclude-tools)",
+                    "type": "text",
+                    "native_default": "",
+                    "value": pi_safe_saved.get("exclude_tools", ""),
+                    "placeholder": "可选，逗号分隔",
+                },
+                {
+                    "key": "session_mode",
+                    "label": "会话模式 (--session-dir / --no-session)",
+                    "type": "select",
+                    "options": ["ephemeral", "project"],
+                    "native_default": "ephemeral",
+                    "value": pi_safe_saved.get("session_mode", "ephemeral"),
+                },
+                {
+                    "key": "timeout_s",
+                    "label": "单轮执行超时 (秒)",
+                    "type": "number",
+                    "native_default": 180,
+                    "value": pi_safe_saved.get("timeout_s", 180),
+                },
+                {
+                    "key": "bundle_path",
+                    "label": "Pi 内核入口 (桌面打包路径)",
+                    "type": "text",
+                    "native_default": str(resolved_bundle or DEFAULT_PI_BUNDLE),
+                    "value": pi_safe_saved.get("bundle_path", ""),
+                },
+                {
+                    "key": "agent_dir",
+                    "label": "Pi 配置目录 (--agent-dir)",
+                    "type": "text",
+                    "native_default": pi_native["agent_dir"],
+                    "value": pi_safe_saved.get("agent_dir", ""),
+                },
+                {
+                    "key": "enable_skills",
+                    "label": "自动注入 VisionCLI Skills (--skill)",
+                    "type": "boolean",
+                    "native_default": True,
+                    "value": pi_safe_saved.get("enable_skills", True),
+                },
+                {
+                    "key": "enable_extensions",
+                    "label": "加载原生 VisionCLI Pi 扩展 (--extension)",
+                    "type": "boolean",
+                    "native_default": True,
+                    "value": pi_safe_saved.get("enable_extensions", True),
+                },
+                {
+                    "key": "enable_mcp",
+                    "label": "启用 Pi 内置 MCP 协议",
+                    "type": "boolean",
+                    "native_default": True,
+                    "value": pi_safe_saved.get("enable_mcp", True),
                 },
                 {
                     "key": "offline",
                     "label": "离线模式禁网 (--offline)",
                     "type": "boolean",
                     "native_default": False,
-                    "value": pi_saved.get("offline", False),
+                    "value": pi_safe_saved.get("offline", False),
                 },
                 {
-                    "key": "agent_dir",
-                    "label": "Pi 配置目录 (--agent-dir)",
-                    "type": "text",
+                    "key": "no_context_files",
+                    "label": "忽略项目 AGENTS/CLAUDE 上下文 (--no-context-files)",
+                    "type": "boolean",
+                    "native_default": False,
+                    "value": pi_safe_saved.get("no_context_files", False),
+                },
+                {
+                    "key": "system_prompt",
+                    "label": "覆盖主系统提示词 (--system-prompt)",
+                    "type": "textarea",
                     "native_default": "",
-                    "value": pi_saved.get("agent_dir", ""),
-                },
-                {
-                    "key": "timeout_s",
-                    "label": "单轮规划超时 (秒)",
-                    "type": "number",
-                    "native_default": 180,
-                    "value": pi_saved.get("timeout_s", 180),
+                    "value": pi_safe_saved.get("system_prompt", ""),
                 },
                 {
                     "key": "append_system_prompt",
                     "label": "附加系统提示词 (--append-system-prompt)",
                     "type": "textarea",
                     "native_default": "",
-                    "value": pi_saved.get("append_system_prompt", ""),
+                    "value": pi_safe_saved.get("append_system_prompt", ""),
                 },
             ],
-        },
-        "opencode": {
+        }
+    }
+
+    if include_legacy:
+        cc_exe = shutil.which("claude.cmd") or shutil.which("claude")
+        cc_native = _read_claude_native()
+        cc_saved = dict(saved.get("cc") or {})
+        oc_exe = shutil.which("opencode.cmd") or shutil.which("opencode")
+        oc_saved = dict(saved.get("opencode") or {})
+        agents["cc"] = {
+            "id": "cc",
+            "label": "Claude Code (cc)",
+            "installed": bool(cc_exe),
+            "executable": cc_exe,
+            "native_config_path": str(_claude_settings_path()),
+            "native_summary": {"model": str(cc_native.get("model") or "")},
+            "saved_overrides": cc_saved,
+            "fields": [],
+        }
+        agents["opencode"] = {
             "id": "opencode",
             "label": "OpenCode (opencode)",
             "installed": bool(oc_exe),
@@ -745,68 +857,51 @@ def inspect_agents(state_dir: Path | None = None) -> dict[str, Any]:
             "native_config_path": str(Path.home() / ".config" / "opencode"),
             "native_summary": {"installed": bool(oc_exe)},
             "saved_overrides": oc_saved,
-            "fields": [
-                {
-                    "key": "model",
-                    "label": "模型 (--model)",
-                    "type": "text",
-                    "native_default": "",
-                    "value": oc_saved.get("model", ""),
-                    "placeholder": "provider/model",
-                    "quick_bar": True,
-                },
-                {
-                    "key": "executable",
-                    "label": "可执行文件路径",
-                    "type": "text",
-                    "native_default": oc_exe or "",
-                    "value": oc_saved.get("executable", ""),
-                },
-                {
-                    "key": "timeout_s",
-                    "label": "单轮规划超时 (秒)",
-                    "type": "number",
-                    "native_default": 180,
-                    "value": oc_saved.get("timeout_s", 180),
-                },
-            ],
-        },
-    }
-    return {"default_agent": str(saved.get("default_agent") or "cc"), "agents": agents}
+            "fields": [],
+        }
+
+    return {"default_agent": "pi", "agents": agents}
 
 
 def save_agent_configs(
     state_dir: Path,
-    agent_id: str,
-    values: Mapping[str, Any],
+    agent_id: str = "pi",
+    values: Mapping[str, Any] = (),
     *,
-    default_agent: str | None = None,
+    default_agent: str | None = "pi",
     sync_native: bool = False,
 ) -> dict[str, Any]:
-    """Persist per-agent workbench options in state_dir/agent_configs.json and optionally sync native settings."""
+    """Persist Pi workbench options (preserving existing API key when left blank) and optionally sync auth.json."""
     cfg_path = Path(state_dir) / "agent_configs.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     current = _load_saved_agent_configs(state_dir)
-    if default_agent:
-        current["default_agent"] = default_agent
-    cleaned = {str(k): v for k, v in values.items() if v is not None}
+    current["default_agent"] = "pi" if not default_agent else str(default_agent)
+
+    prev = dict(current.get(agent_id) or {})
+    cleaned = {str(k): v for k, v in dict(values).items() if v is not None}
+    # Preserve previously saved api_key when UI leaves password field blank
+    if not str(cleaned.get("api_key") or "").strip() and prev.get("api_key"):
+        cleaned["api_key"] = prev["api_key"]
     current[agent_id] = cleaned
     cfg_path.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
 
     native_synced = False
-    if sync_native and agent_id == "cc":
-        claude_path = _claude_settings_path()
-        if claude_path.is_file():
-            native = _read_claude_native()
-            if values.get("model"):
-                native["model"] = str(values["model"])
-            if values.get("permission_mode"):
-                native.setdefault("permissions", {})["defaultMode"] = str(values["permission_mode"])
-            if values.get("effort"):
-                model_key = str(native.get("model") or "deepseek-flash").split("[", 1)[0]
-                native.setdefault("modelSettings", {}).setdefault(model_key, {})["effortLevel"] = str(values["effort"])
-            claude_path.write_text(json.dumps(native, ensure_ascii=False, indent=2), encoding="utf-8")
-            native_synced = True
+    if sync_native and agent_id == "pi":
+        prov = str(cleaned.get("provider") or "").strip()
+        key_val = str(cleaned.get("api_key") or "").strip()
+        if prov and key_val:
+            auth_path = _pi_agent_dir(cleaned.get("agent_dir") or None) / "auth.json"
+            auth_path.parent.mkdir(parents=True, exist_ok=True)
+            auth_data: dict[str, Any] = {}
+            if auth_path.is_file():
+                try:
+                    auth_data = json.loads(auth_path.read_text(encoding="utf-8"))
+                except Exception:
+                    auth_data = {}
+            if isinstance(auth_data, dict):
+                auth_data[prov] = {"type": "api_key", "key": key_val}
+                auth_path.write_text(json.dumps(auth_data, ensure_ascii=False, indent=2), encoding="utf-8")
+                native_synced = True
 
     return {"ok": True, "native_synced": native_synced, **inspect_agents(state_dir)}
 

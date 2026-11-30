@@ -1629,3 +1629,86 @@ code, pre, .mono {
   transform: translateX(18px);
   background: var(--accent);
 }
+
+/* 只读画布节点检视行 */
+.ro-props-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 6px;
+}
+.ro-prop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 11.5px;
+}
+.ro-prop-key {
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ro-prop-val {
+  color: var(--text);
+  font-family: var(--mono);
+  font-weight: 500;
+  max-width: 145px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 流程编排与提示词管理卡片 */
+.pipeline-stage-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-card);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pipeline-stage-card.disabled {
+  opacity: 0.6;
+}
+.pipeline-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pipeline-params-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+}
+.pipeline-param-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.prompt-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-card);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.prompt-card textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 76px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+}

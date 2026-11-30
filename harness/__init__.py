@@ -16,6 +16,7 @@ from .agents import (
     OpenCodeAgent,
     PiAgent,
     inspect_agents,
+    resolve_pi_bundle,
     save_agent_configs,
 )
 from .blueprint import BlueprintEdge, BlueprintNode, BlueprintTool, ProjectBlueprint, ProjectBuilder
@@ -30,6 +31,21 @@ from .loop import IterationRecord, LoopResult, VisionHarnessLoop
 from .observability import analyze_project_observability, write_monitoring_files
 from .observer import HarnessObserver
 from .optimizer import OptimizationResult, ParameterOptimizer, TrialRecord
+from .pipeline import (
+    DEFAULT_ANALYZE_SYSTEM_PROMPT,
+    DEFAULT_BLUEPRINT_PROMPT,
+    DEFAULT_OPTIMIZER_PROMPT,
+    DEFAULT_PIPELINE_STAGES,
+    DEFAULT_PI_APPEND_PROMPT,
+    DEFAULT_REPAIR_PROMPT,
+    PROMPT_DEFINITIONS,
+    format_prompt_template,
+    load_harness_prompts,
+    load_pipeline_config,
+    prompt_catalog,
+    save_harness_prompts,
+    save_pipeline_config,
+)
 from .server import HarnessWebServer, RunManager, RunSession
 from .share import build_project_brief_markdown, export_project_share_bundle, import_shared_project
 from .state import Observation, StateContext, TruthValue

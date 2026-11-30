@@ -15,6 +15,8 @@ from vision_cli import xml_store as xs
 from vision_cli.config import RuntimeConfig
 from vision_cli.domains import runtime as runtime_dom
 
+from .pipeline import DEFAULT_ANALYZE_SYSTEM_PROMPT, load_harness_prompts
+
 _ENV_KEYS = ("图像文件夹路径", "串口号", "端口", "本地端口", "服务端IP", "目标IP", "组件描述文件", "源码文件")
 _BIZ_PARAM_NAMES = (
     "图像源", "合格分数", "中心均值", "均值范围", "最小边缘强度", "边缘平滑强度",
@@ -22,13 +24,6 @@ _BIZ_PARAM_NAMES = (
     "串口号", "目标下限", "目标上限", "模板对比度阈值", "搜索角度范围", "输出图像",
 )
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
-
-DEFAULT_ANALYZE_SYSTEM_PROMPT = (
-    "你是工业视觉系统高级工程师。请阅读给定的 MVPlatform 工程结构、算子工具链、ROI 参数、"
-    "LinkAttr 链接依赖、C 脚本与通讯输出配置，提炼出两份简洁、工程化、可人工审校改写的内容：\n"
-    "1. requirements_text（AI 需求理解）：用通俗业务语言总结该视觉工程的检测目标、输入图像来源、判定合格标准与外部输出结果动作；禁止简单罗列组件编号。\n"
-    "2. plan_notes（方案要点与约束）：列出核心算法策略、关键可调参数阈值及推荐范围、不可破坏的 LinkAttr 上游依赖，以及环境/通讯/WebApi 约束；禁止输出重复的槽位路由列表。"
-)
 
 _ANALYZE_JSON_SCHEMA = {
     "type": "object",
@@ -491,23 +486,30 @@ def analyze_workspace_with_agent(
     loc_id: str,
     project: str,
     *,
-    agent_id: str = "cc",
+    agent_id: str = "pi",
     agent_options: Mapping[str, Any] | None = None,
     system_prompt: str | None = None,
     harness_root: Path | None = None,
     registry: Any = None,
 ) -> dict[str, Any]:
     """Invoke the configured Agent with a dedicated System Prompt to generate real AI requirement understanding & plan constraints."""
-    from .agents import AgentRegistry, inspect_agents
+    from .agents import AgentRegistry, runtime_agent_options
 
     proj_path = cfg.resolve_project_file(project)
     snap = _snapshot_xml(proj_path)
     ws = load_workspace(state_dir, loc_id, project, snapshot=snap)
-    eff_sys_prompt = (system_prompt or ws.get("system_prompt") or DEFAULT_ANALYZE_SYSTEM_PROMPT).strip()
+    harness_prompts = load_harness_prompts(state_dir)
+    eff_sys_prompt = (
+        system_prompt
+        or ws.get("system_prompt")
+        or harness_prompts.get("workspace_analyze")
+        or DEFAULT_ANALYZE_SYSTEM_PROMPT
+    ).strip()
 
-    saved_agents = inspect_agents(state_dir).get("agents", {})
-    saved_opts = dict((saved_agents.get(agent_id) or {}).get("saved_overrides") or {})
+    saved_opts = runtime_agent_options(state_dir, agent_id)
     merged = {**saved_opts, **dict(agent_options or {})}
+    if agent_id == "pi" and not merged.get("append_system_prompt") and harness_prompts.get("pi_append_system"):
+        merged["append_system_prompt"] = harness_prompts["pi_append_system"]
     timeout_s = float(merged.pop("timeout_s", 120.0) or 120.0)
 
     digest = {

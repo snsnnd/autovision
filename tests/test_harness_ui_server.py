@@ -255,33 +255,112 @@ class HarnessUiServerTests(unittest.TestCase):
             host, port = srv.start(open_browser=False)
             base = f"http://{host}:{port}"
             try:
-                # 1. GET /api/agents exposes all 3 agents + fields + zero secret leakage
+                # 1. GET /api/agents exposes Pi-only workbench config + full Pi fields + zero secret leakage
                 _, _, ag_raw = self._http_get(f"{base}/api/agents")
                 ag_txt = ag_raw.decode("utf-8")
                 self.assertNotIn("ANTHROPIC_AUTH_TOKEN", ag_txt)
                 ag = json.loads(ag_txt)
-                self.assertIn("cc", ag["agents"])
+                self.assertEqual(ag["default_agent"], "pi")
                 self.assertIn("pi", ag["agents"])
-                self.assertIn("opencode", ag["agents"])
-                cc_keys = [f["key"] for f in ag["agents"]["cc"]["fields"]]
-                for k in ("model", "effort", "permission_mode", "max_budget_usd", "strict_mcp", "bare"):
-                    self.assertIn(k, cc_keys)
+                self.assertNotIn("cc", ag["agents"])
+                self.assertNotIn("opencode", ag["agents"])
+                pi_keys = [f["key"] for f in ag["agents"]["pi"]["fields"]]
+                for k in ("provider", "model", "api_key", "thinking", "tools", "exclude_tools", "session_mode", "enable_skills", "enable_extensions", "enable_mcp", "bundle_path", "append_system_prompt"):
+                    self.assertIn(k, pi_keys)
 
-                # 2. Save agent overrides cleanly into state_dir/agent_configs.json
+                # 2. Save Pi overrides cleanly into state_dir/agent_configs.json without leaking api_key
                 sv_code, sv_out = self._http_post_json(f"{base}/api/agents", {
-                    "agent": "cc",
-                    "default_agent": "cc",
-                    "values": {"model": "sonnet", "effort": "high", "permission_mode": "acceptEdits"},
+                    "agent": "pi",
+                    "default_agent": "pi",
+                    "values": {"provider": "deepseek", "model": "deepseek/deepseek-flash", "thinking": "medium", "session_mode": "project", "api_key": "sk-secret-test-999"},
                     "sync_native": False,
                 })
                 self.assertEqual(sv_code, 200)
                 self.assertTrue(sv_out["ok"])
-                self.assertEqual(sv_out["agents"]["cc"]["saved_overrides"]["effort"], "high")
+                self.assertEqual(sv_out["agents"]["pi"]["saved_overrides"]["thinking"], "medium")
+                self.assertEqual(sv_out["agents"]["pi"]["saved_overrides"]["session_mode"], "project")
+                self.assertNotIn("sk-secret-test-999", json.dumps(sv_out))
 
-                # Verify AgentRegistry wires extra native options
-                cc_obj = AgentRegistry().create("cc", model="sonnet", effort="high", permission_mode="acceptEdits", timeout_s=120)
-                self.assertEqual(cc_obj.effort, "high")
-                self.assertEqual(cc_obj.permission_mode, "acceptEdits")
+                # Verify AgentRegistry wires Pi options + no invalid --approve flag
+                pi_obj = AgentRegistry().create("pi", model="deepseek/deepseek-flash", thinking="medium", tools="read", timeout_s=120)
+                self.assertEqual(pi_obj.thinking, "medium")
+                cmd_preview = pi_obj._build_cmd("node", HARNESS_ROOT, None)
+                self.assertNotIn("--approve", cmd_preview)
+                self.assertIn("--thinking", cmd_preview)
+
+                # Verify VisionHarnessLoop honors pipeline stage toggles & prompt templates
+                from PIL import Image
+                from harness.loop import VisionHarnessLoop
+                from harness.agents import AgentResponse
+
+                img_dir = root / "pipe_imgs"
+                img_dir.mkdir(exist_ok=True)
+                Image.new("RGB", (24, 24), (160, 160, 160)).save(img_dir / "01.bmp")
+                captured_loop_prompts: list[str] = []
+
+                class _DummyPi:
+                    name = "pi"
+
+                    def run_json(self, prompt, schema, *, cwd, mcp_server_argv=None, timeout_s=180.0):
+                        captured_loop_prompts.append(prompt)
+                        return AgentResponse(
+                            ok=True,
+                            agent="pi",
+                            raw_text="{}",
+                            structured_output={
+                                "project": "pipe_test",
+                                "default_from_project": "donor",
+                                "rationale": "ok",
+                                "nodes": [
+                                    {"alias": "cam", "type": "虚拟相机设备", "props": {"图像文件夹路径": str(img_dir)}},
+                                    {"alias": "det", "type": "图像检测器"},
+                                ],
+                                "edges": [{"source": "cam:图像发送槽", "target": "det:图像接收槽", "slot_type": "1"}],
+                            },
+                        )
+
+                loop = VisionHarnessLoop(
+                    HARNESS_ROOT,
+                    agent=_DummyPi(),
+                    bin_dir=real_cfg.bin_dir,
+                    project_dir=proj_dir,
+                    state_dir=state_dir,
+                )
+                lres = loop.run(
+                    "测试流程编排与自定义提示词",
+                    "pipe_test",
+                    reference_project="donor",
+                    allow_apply=True,
+                    pipeline_config=[{"id": "plan_build", "enabled": True, "params": {"max_iterations": 1}}, {"id": "compare", "enabled": False}],
+                    prompts={"blueprint_system": "CUSTOM_HEADER_GOAL={goal}"},
+                )
+                self.assertTrue(lres.ok, lres.reason)
+                self.assertIsNone(lres.final_compare)
+                self.assertTrue(captured_loop_prompts)
+                self.assertTrue(captured_loop_prompts[0].startswith("CUSTOM_HEADER_GOAL=测试流程编排与自定义提示词"))
+
+                # 2b. Verify Harness Pipeline & Prompts config APIs + reset
+                _, _, hcfg_raw = self._http_get(f"{base}/api/harness/config")
+                hcfg = json.loads(hcfg_raw.decode("utf-8"))
+                self.assertTrue(hcfg["ok"])
+                stage_ids = [s["id"] for s in hcfg["pipeline"]]
+                self.assertEqual(stage_ids, ["plan_build", "compare", "verify_live", "optimize", "human_review", "deploy_share"])
+                self.assertIn("blueprint_system", hcfg["prompts"])
+
+                updated_stages = list(hcfg["pipeline"])
+                for st in updated_stages:
+                    if st["id"] == "compare":
+                        st["enabled"] = False
+                p_code, p_out = self._http_post_json(f"{base}/api/harness/pipeline", {"pipeline": updated_stages})
+                self.assertEqual(p_code, 200)
+                self.assertFalse(next(s for s in p_out["pipeline"] if s["id"] == "compare")["enabled"])
+
+                pr_code, pr_out = self._http_post_json(f"{base}/api/harness/prompts", {"prompts": {"workspace_analyze": "自定义需求提炼提示词"}})
+                self.assertEqual(pr_code, 200)
+                self.assertEqual(pr_out["prompts"]["workspace_analyze"], "自定义需求提炼提示词")
+                rst_code, rst_out = self._http_post_json(f"{base}/api/harness/prompts", {"reset": True})
+                self.assertEqual(rst_code, 200)
+                self.assertIn("AI 需求理解", rst_out["prompts"]["workspace_analyze"])
 
                 # 3. Telemetry offline: unreachable Baidu skips gracefully with ok=True, sent=False
                 orig_urlopen = urllib.request.urlopen

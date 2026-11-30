@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -28,12 +30,19 @@ from vision_cli.domains import project as proj_dom
 from vision_cli.domains import route as route_dom
 
 from .acceptance import AcceptanceSpec
-from .agents import inspect_agents, save_agent_configs
+from .agents import inspect_agents, runtime_agent_options, save_agent_configs
 from .deployer import ProjectDeployer
 from .executor import CliExecutor
 from .gate import ExecutionPolicy
 from .loop import LoopResult, VisionHarnessLoop
 from .observability import analyze_project_observability
+from .pipeline import (
+    load_harness_prompts,
+    load_pipeline_config,
+    prompt_catalog,
+    save_harness_prompts,
+    save_pipeline_config,
+)
 from .share import build_project_brief_markdown, export_project_share_bundle
 from .telemetry import check_public_internet, collect_and_push_telemetry
 from .workspace import (
@@ -321,11 +330,21 @@ class RunManager:
 
         loc = self.get_location(payload.get("loc_id"))
         lcfg = self.cfg_for(loc.loc_id)
-        agent = str(payload.get("agent") or "cc")
-        saved_agents = inspect_agents(self.cfg.state_dir).get("agents", {})
-        saved_opts = dict((saved_agents.get(agent) or {}).get("saved_overrides") or {})
+        agent = str(payload.get("agent") or "pi")
+        if agent not in ("cc", "pi", "opencode") or self.loop_factory is None:
+            agent = "pi"
+        saved_opts = runtime_agent_options(self.cfg.state_dir, agent)
         req_opts = dict(payload.get("agent_options") or {}) if isinstance(payload.get("agent_options"), Mapping) else {}
         merged_opts = {**saved_opts, **{k: v for k, v in req_opts.items() if v not in (None, "")}}
+        harness_prompts = load_harness_prompts(self.cfg.state_dir)
+        harness_pipeline = load_pipeline_config(self.cfg.state_dir)
+        if agent == "pi":
+            if not merged_opts.get("append_system_prompt") and harness_prompts.get("pi_append_system"):
+                merged_opts["append_system_prompt"] = harness_prompts["pi_append_system"]
+            if merged_opts.get("session_mode") == "project":
+                safe_sess = re.sub(r"[^a-zA-Z0-9._-]+", "_", f"{loc.loc_id}_{project}").strip("_") or "default"
+                merged_opts.setdefault("session_dir", str(self.cfg.state_dir / "pi_sessions"))
+                merged_opts.setdefault("session_id", safe_sess)
         timeout_s = float(merged_opts.pop("timeout_s", payload.get("timeout_s", 180.0)) or 180.0)
 
         reference = payload.get("reference_project") or None
@@ -333,7 +352,9 @@ class RunManager:
         allow_live = bool(payload.get("allow_live", False))
         auto_approve = bool(payload.get("auto_approve", False))
         overwrite = bool(payload.get("overwrite", False))
-        max_iters = int(payload.get("max_iterations", 3))
+        plan_stage = next((s for s in harness_pipeline if s.get("id") == "plan_build"), {})
+        default_iters = int((plan_stage.get("params") or {}).get("max_iterations") or 3)
+        max_iters = int(payload.get("max_iterations") or default_iters)
         raw_acc = payload.get("acceptance")
         acceptance = AcceptanceSpec.from_mapping(raw_acc) if isinstance(raw_acc, Mapping) else None
 
@@ -412,21 +433,28 @@ class RunManager:
                         project_dir=session.project_dir,
                         state_dir=self.cfg.state_dir,
                     )
-                res: LoopResult = loop.run(
-                    effective_goal,
-                    project,
-                    reference_project=reference,
-                    acceptance=acceptance,
-                    max_iterations=max_iters,
-                    allow_apply=allow_apply,
-                    allow_live=allow_live,
-                    auto_approve=auto_approve,
-                    overwrite=overwrite,
-                    evidence_dir=ev_dir,
-                    share_dir=sh_dir if allow_apply else None,
-                    timeout_s=timeout_s,
-                    on_event=session.push_event,
-                )
+                run_kwargs: dict[str, Any] = {
+                    "reference_project": reference,
+                    "acceptance": acceptance,
+                    "max_iterations": max_iters,
+                    "allow_apply": allow_apply,
+                    "allow_live": allow_live,
+                    "auto_approve": auto_approve,
+                    "overwrite": overwrite,
+                    "evidence_dir": ev_dir,
+                    "share_dir": sh_dir if allow_apply else None,
+                    "timeout_s": timeout_s,
+                    "on_event": session.push_event,
+                }
+                try:
+                    sig_params = inspect.signature(loop.run).parameters
+                    if "pipeline_config" in sig_params:
+                        run_kwargs["pipeline_config"] = harness_pipeline
+                    if "prompts" in sig_params:
+                        run_kwargs["prompts"] = harness_prompts
+                except Exception:
+                    pass
+                res: LoopResult = loop.run(effective_goal, project, **run_kwargs)
                 if res.ok and allow_apply:
                     try:
                         save_baseline(lcfg, loc.loc_id, project)
@@ -705,7 +733,16 @@ class HarnessWebServer:
                         return self._send_json(200, {"ok": True, **res})
 
                     if path == "/api/agents":
-                        return self._send_json(200, {"ok": True, **inspect_agents(manager.cfg.state_dir)})
+                        include_legacy = (qs.get("all") or ["0"])[0] in ("1", "true")
+                        return self._send_json(200, {"ok": True, **inspect_agents(manager.cfg.state_dir, include_legacy=include_legacy)})
+
+                    if path == "/api/harness/config":
+                        return self._send_json(200, {
+                            "ok": True,
+                            "pipeline": load_pipeline_config(manager.cfg.state_dir),
+                            "prompts": load_harness_prompts(manager.cfg.state_dir),
+                            "prompt_catalog": prompt_catalog(manager.cfg.state_dir),
+                        })
 
                     if path == "/api/telemetry/config":
                         return self._send_json(200, {"ok": True, **load_telemetry_settings(manager.cfg.state_dir)})
@@ -761,7 +798,7 @@ class HarnessWebServer:
                         })
 
                     if path == "/api/agents":
-                        agent_id = str(body.get("agent") or "cc")
+                        agent_id = str(body.get("agent") or "pi")
                         values = body.get("values") or {}
                         if not isinstance(values, Mapping):
                             return self._send_json(400, {"ok": False, "error": "values 必须为对象"})
@@ -769,10 +806,34 @@ class HarnessWebServer:
                             manager.cfg.state_dir,
                             agent_id,
                             values,
-                            default_agent=body.get("default_agent") or None,
+                            default_agent=body.get("default_agent") or "pi",
                             sync_native=bool(body.get("sync_native", False)),
                         )
                         return self._send_json(200, out)
+
+                    if path == "/api/harness/pipeline":
+                        stages_payload = body.get("pipeline") if isinstance(body.get("pipeline"), list) else body.get("stages")
+                        reset_flag = bool(body.get("reset", False))
+                        updated_pipe = save_pipeline_config(
+                            manager.cfg.state_dir,
+                            stages_payload if isinstance(stages_payload, list) else None,
+                            reset=reset_flag,
+                        )
+                        return self._send_json(200, {"ok": True, "pipeline": updated_pipe})
+
+                    if path == "/api/harness/prompts":
+                        updates = body.get("prompts") if isinstance(body.get("prompts"), Mapping) else body
+                        reset_flag = bool(body.get("reset", False))
+                        updated_prompts = save_harness_prompts(
+                            manager.cfg.state_dir,
+                            updates if isinstance(updates, Mapping) else None,
+                            reset=reset_flag,
+                        )
+                        return self._send_json(200, {
+                            "ok": True,
+                            "prompts": updated_prompts,
+                            "prompt_catalog": prompt_catalog(manager.cfg.state_dir),
+                        })
 
                     if path == "/api/telemetry/config":
                         enabled = bool(body.get("enabled", False))
@@ -842,7 +903,7 @@ class HarnessWebServer:
                             manager.cfg.state_dir,
                             eff_loc_id,
                             proj,
-                            agent_id=str(body.get("agent") or "cc"),
+                            agent_id=str(body.get("agent") or "pi"),
                             agent_options=body.get("agent_options") if isinstance(body.get("agent_options"), Mapping) else None,
                             system_prompt=body.get("system_prompt") or None,
                             harness_root=manager.harness_root,

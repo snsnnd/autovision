@@ -27,6 +27,14 @@ from .executor import CliExecutor
 from .gate import ExecutionPolicy
 from .observability import analyze_project_observability
 from .optimizer import OptimizationResult, ParameterOptimizer
+from .pipeline import (
+    DEFAULT_BLUEPRINT_PROMPT,
+    DEFAULT_OPTIMIZER_PROMPT,
+    DEFAULT_REPAIR_PROMPT,
+    format_prompt_template,
+    load_harness_prompts,
+    load_pipeline_config,
+)
 from .share import build_project_brief_markdown, export_project_share_bundle
 from .verifiers import HostVerifier
 
@@ -157,7 +165,7 @@ class VisionHarnessLoop:
         self,
         harness_root: str | Path,
         *,
-        agent: AgentAdapter | str = "cc",
+        agent: AgentAdapter | str = "pi",
         agent_options: Mapping[str, Any] | None = None,
         registry: AgentRegistry | None = None,
         bin_dir: str | Path | None = None,
@@ -179,7 +187,7 @@ class VisionHarnessLoop:
         *,
         reference_project: str | None = None,
         acceptance: AcceptanceSpec | Mapping[str, Any] | None = None,
-        max_iterations: int = 3,
+        max_iterations: int | None = None,
         allow_apply: bool = False,
         allow_live: bool = False,
         auto_approve: bool = False,
@@ -188,9 +196,65 @@ class VisionHarnessLoop:
         share_dir: str | Path | None = None,
         timeout_s: float = 180.0,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        pipeline_config: list[Mapping[str, Any]] | None = None,
+        prompts: Mapping[str, str] | None = None,
     ) -> LoopResult:
-        if max_iterations < 1:
+        eff_pipeline = (
+            [dict(s) for s in pipeline_config]
+            if pipeline_config is not None
+            else load_pipeline_config(self.cfg.state_dir)
+        )
+        stages_by_id = {
+            str(s.get("id")): dict(s)
+            for s in eff_pipeline
+            if isinstance(s, Mapping) and s.get("id")
+        }
+        stage_order = [
+            str(s.get("id"))
+            for s in eff_pipeline
+            if isinstance(s, Mapping) and s.get("id")
+        ]
+        plan_cfg = stages_by_id.get("plan_build", {})
+        plan_params = dict(plan_cfg.get("params") or {})
+        eff_max_iterations = (
+            int(max_iterations)
+            if max_iterations is not None
+            else int(plan_params.get("max_iterations") or 3)
+        )
+        if eff_max_iterations < 1:
             raise ValueError("max_iterations must be >= 1")
+        ensure_webapi_default = bool(plan_params.get("ensure_webapi", True))
+
+        compare_cfg = stages_by_id.get("compare", {"enabled": True, "params": {}})
+        compare_enabled = bool(compare_cfg.get("enabled", True))
+        compare_params = dict(compare_cfg.get("params") or {})
+
+        verify_cfg = stages_by_id.get("verify_live", {"enabled": True, "params": {}})
+        verify_enabled = bool(verify_cfg.get("enabled", True))
+        verify_params = dict(verify_cfg.get("params") or {})
+        verify_window_mode = str(verify_params.get("window_mode") or "minimized")
+
+        opt_cfg = stages_by_id.get("optimize", {"enabled": True, "params": {}})
+        opt_enabled = bool(opt_cfg.get("enabled", True))
+        opt_params = dict(opt_cfg.get("params") or {})
+        opt_max_trials = opt_params.get("max_trials")
+
+        hr_cfg = stages_by_id.get("human_review", {"enabled": True, "params": {}})
+        hr_enabled = bool(hr_cfg.get("enabled", True))
+        hr_params = dict(hr_cfg.get("params") or {})
+        eff_auto_approve = bool(auto_approve or (not hr_enabled) or hr_params.get("auto_approve", False))
+
+        ds_cfg = stages_by_id.get("deploy_share", {"enabled": True, "params": {}})
+        ds_enabled = bool(ds_cfg.get("enabled", True))
+        ds_params = dict(ds_cfg.get("params") or {})
+        ds_export_share = bool(ds_params.get("export_share", True))
+
+        eff_prompts = load_harness_prompts(self.cfg.state_dir)
+        if prompts:
+            eff_prompts.update({str(k): str(v) for k, v in prompts.items() if v is not None})
+        bp_template = eff_prompts.get("blueprint_system") or DEFAULT_BLUEPRINT_PROMPT
+        repair_template = eff_prompts.get("repair_feedback") or DEFAULT_REPAIR_PROMPT
+        opt_template = eff_prompts.get("optimizer_tune") or DEFAULT_OPTIMIZER_PROMPT
 
         acc_spec = (
             AcceptanceSpec.from_mapping(acceptance)
@@ -198,6 +262,10 @@ class VisionHarnessLoop:
             else acceptance
         )
         eff_ref = reference_project or (acc_spec.reference_project if acc_spec else None)
+        require_struct_match = bool(
+            (acc_spec.require_structural_match if acc_spec else False)
+            or compare_params.get("require_structural_match", False)
+        )
 
         policy = (
             ExecutionPolicy.full(allowed_projects=(project,), allow_apply=allow_apply)
@@ -217,7 +285,7 @@ class VisionHarnessLoop:
         history: list[IterationRecord] = []
         last_feedback: str | None = None
 
-        for idx in range(1, max_iterations + 1):
+        for idx in range(1, eff_max_iterations + 1):
             self._emit(on_event, stage="plan", iteration=idx, project=project, agent=self.agent.name)
             prompt = self._build_prompt(
                 goal=goal,
@@ -228,6 +296,7 @@ class VisionHarnessLoop:
                 acceptance=acc_spec,
                 iteration=idx,
                 feedback=last_feedback,
+                prompt_template=bp_template,
             )
             agent_res = self.agent.run_json(
                 prompt,
@@ -239,12 +308,18 @@ class VisionHarnessLoop:
             if not agent_res.ok or not isinstance(agent_res.structured_output, Mapping):
                 err = agent_res.error or "agent did not produce a valid blueprint JSON"
                 history.append(IterationRecord(idx, agent_res, None, None, None, error=err))
-                last_feedback = f"Previous attempt failed to emit valid blueprint JSON: {err}"
+                last_feedback = format_prompt_template(
+                    repair_template,
+                    stage="plan",
+                    error=err,
+                    details="agent did not emit valid blueprint JSON",
+                )
                 continue
 
             bp_raw = dict(agent_res.structured_output)
             bp_raw["project"] = project
             bp_raw["overwrite"] = overwrite or (idx > 1 and allow_apply)
+            bp_raw.setdefault("ensure_webapi", ensure_webapi_default)
             self._emit(on_event, stage="build", iteration=idx, project=project, nodes=len(bp_raw.get("nodes", [])))
             try:
                 bp = ProjectBlueprint.from_mapping(bp_raw)
@@ -252,99 +327,133 @@ class VisionHarnessLoop:
             except Exception as exc:
                 err = f"blueprint compile/build failed: {exc}"
                 history.append(IterationRecord(idx, agent_res, bp_raw, None, None, error=err))
-                last_feedback = err
+                last_feedback = format_prompt_template(
+                    repair_template,
+                    stage="compile",
+                    error=err,
+                    details="check blueprint node/tool/edge schema",
+                )
                 continue
 
             if not build_out.ok:
                 err = build_out.error or "build verification failed"
                 history.append(IterationRecord(idx, agent_res, bp_raw, build_out, None, error=err))
-                last_feedback = (
-                    f"Build/verify failed with error: {err}\n"
-                    f"Static verify: {json.dumps(build_out.static_verify.as_dict(), ensure_ascii=False) if build_out.static_verify else 'none'}\n"
-                    "Please repair the blueprint (check component types, slot names, props, tools, and edges) and retry."
+                static_str = json.dumps(build_out.static_verify.as_dict(), ensure_ascii=False) if build_out.static_verify else "none"
+                last_feedback = format_prompt_template(
+                    repair_template,
+                    stage="build",
+                    error=err,
+                    details=f"Static verify: {static_str}",
                 )
                 continue
 
             cmp_out: dict[str, Any] | None = None
-            if eff_ref and allow_apply:
-                self._emit(on_event, stage="compare", iteration=idx, project=project, reference=eff_ref)
-                cmp_exec = CliExecutor(
-                    self.harness_root,
-                    policy=ExecutionPolicy.read_only(allowed_projects=(project, eff_ref)),
-                    bin_dir=self.cfg.bin_dir,
-                    project_dir=self.cfg.project_dir,
-                    state_dir=self.cfg.state_dir,
-                )
-                cmp_out = compare_projects(cmp_exec, project, eff_ref)
-                if acc_spec and acc_spec.require_structural_match and not cmp_out.get("equivalent", False):
-                    err = f"structural mismatch against reference project {eff_ref}"
-                    history.append(IterationRecord(idx, agent_res, bp_raw, build_out, cmp_out, error=err))
-                    last_feedback = (
-                        f"Structural comparison with {eff_ref} differed:\n"
-                        f"{json.dumps(cmp_out, ensure_ascii=False)}\n"
-                        "Adjust nodes, tools, routes, and links to match the structural requirements."
-                    )
-                    continue
-
-            # Monitoring analysis for any applied build
-            obs_plan = analyze_project_observability(self.cfg, project) if allow_apply else None
-            mon_summary = (
-                {
-                    "heartbeat_attr": obs_plan["monitor_profile"].get("heartbeat_attr"),
-                    "stage_probes": obs_plan["monitor_profile"].get("stage_probes"),
-                    "qapp_bindings": obs_plan["qapp_bindings"],
-                }
-                if obs_plan
-                else None
-            )
-
+            obs_plan: Mapping[str, Any] | None = None
+            mon_summary: dict[str, Any] | None = None
             eval_dict: dict[str, Any] | None = None
             opt_res: OptimizationResult | None = None
             deploy_out: dict[str, Any] | None = None
             advisory_report: dict[str, Any] | None = None
-            review_status = "approved" if (auto_approve or not (acc_spec and acc_spec.samples and allow_live)) else "pending_human_review"
+            review_status = (
+                "approved"
+                if (eff_auto_approve or not (allow_apply and allow_live and verify_enabled and acc_spec and acc_spec.samples))
+                else "pending_human_review"
+            )
 
-            if allow_apply and allow_live and acc_spec and acc_spec.samples:
-                self._emit(on_event, stage="verify_live", iteration=idx, project=project, samples=len(acc_spec.samples))
-                (
-                    live_ok,
-                    eval_summary,
-                    opt_res,
-                    deploy_out,
-                    advisory_report,
-                    review_status,
-                    live_err,
-                ) = self._run_live_stages(
-                    builder=builder,
-                    goal=goal,
-                    project=project,
-                    acc_spec=acc_spec,
-                    alias_map=build_out.instance_map,
-                    reference_project=eff_ref,
-                    iteration=idx,
-                    auto_approve=auto_approve,
-                    on_event=on_event,
-                    evidence_dir=evidence_dir,
-                    share_dir=share_dir,
-                    loop_history=history,
-                    agent_res=agent_res,
-                    bp_raw=bp_raw,
-                    build_out=build_out,
-                    cmp_out=cmp_out,
-                    obs_plan=obs_plan,
-                )
-                eval_dict = eval_summary.as_dict() if eval_summary else None
-                if not live_ok:
-                    err = live_err or "live acceptance/optimization failed"
-                    history.append(
-                        IterationRecord(idx, agent_res, bp_raw, build_out, cmp_out, eval_outcome=eval_dict, error=err)
+            gate_failed = False
+            ordered_gates = [s for s in stage_order if s in ("compare", "verify_live")]
+            for default_gate in ("compare", "verify_live"):
+                if default_gate not in ordered_gates:
+                    ordered_gates.append(default_gate)
+
+            for gate in ordered_gates:
+                if gate == "compare" and compare_enabled and eff_ref and allow_apply:
+                    self._emit(on_event, stage="compare", iteration=idx, project=project, reference=eff_ref)
+                    cmp_exec = CliExecutor(
+                        self.harness_root,
+                        policy=ExecutionPolicy.read_only(allowed_projects=(project, eff_ref)),
+                        bin_dir=self.cfg.bin_dir,
+                        project_dir=self.cfg.project_dir,
+                        state_dir=self.cfg.state_dir,
                     )
-                    last_feedback = (
-                        f"Live evaluation failed (hard gate): {err}\n"
-                        f"Eval summary: {json.dumps(eval_dict, ensure_ascii=False) if eval_dict else 'none'}\n"
-                        "Repair the algorithm tools, links, or slot routing and retry."
+                    cmp_out = compare_projects(cmp_exec, project, eff_ref)
+                    if require_struct_match and not cmp_out.get("equivalent", False):
+                        err = f"structural mismatch against reference project {eff_ref}"
+                        history.append(IterationRecord(idx, agent_res, bp_raw, build_out, cmp_out, error=err))
+                        last_feedback = format_prompt_template(
+                            repair_template,
+                            stage="compare",
+                            error=err,
+                            details=json.dumps(cmp_out, ensure_ascii=False),
+                        )
+                        gate_failed = True
+                        break
+                elif gate == "verify_live" and verify_enabled and allow_apply and allow_live and acc_spec and acc_spec.samples:
+                    if obs_plan is None:
+                        obs_plan = analyze_project_observability(self.cfg, project)
+                        mon_summary = {
+                            "heartbeat_attr": obs_plan["monitor_profile"].get("heartbeat_attr"),
+                            "stage_probes": obs_plan["monitor_profile"].get("stage_probes"),
+                            "qapp_bindings": obs_plan["qapp_bindings"],
+                        }
+                    self._emit(on_event, stage="verify_live", iteration=idx, project=project, samples=len(acc_spec.samples))
+                    (
+                        live_ok,
+                        eval_summary,
+                        opt_res,
+                        deploy_out,
+                        advisory_report,
+                        review_status,
+                        live_err,
+                    ) = self._run_live_stages(
+                        builder=builder,
+                        goal=goal,
+                        project=project,
+                        acc_spec=acc_spec,
+                        alias_map=build_out.instance_map,
+                        reference_project=eff_ref,
+                        iteration=idx,
+                        auto_approve=eff_auto_approve,
+                        on_event=on_event,
+                        evidence_dir=evidence_dir,
+                        share_dir=share_dir if (ds_enabled and ds_export_share) else None,
+                        loop_history=history,
+                        agent_res=agent_res,
+                        bp_raw=bp_raw,
+                        build_out=build_out,
+                        cmp_out=cmp_out,
+                        obs_plan=obs_plan,
+                        window_mode=verify_window_mode,
+                        optimize_enabled=opt_enabled,
+                        optimize_max_trials=int(opt_max_trials) if opt_max_trials is not None else None,
+                        optimize_prompt_template=opt_template,
+                        deploy_enabled=ds_enabled,
                     )
-                    continue
+                    eval_dict = eval_summary.as_dict() if eval_summary else None
+                    if not live_ok:
+                        err = live_err or "live acceptance/optimization failed"
+                        history.append(
+                            IterationRecord(idx, agent_res, bp_raw, build_out, cmp_out, eval_outcome=eval_dict, error=err)
+                        )
+                        last_feedback = format_prompt_template(
+                            repair_template,
+                            stage="verify_live",
+                            error=err,
+                            details=f"Eval summary: {json.dumps(eval_dict, ensure_ascii=False) if eval_dict else 'none'}",
+                        )
+                        gate_failed = True
+                        break
+
+            if gate_failed:
+                continue
+
+            if allow_apply and obs_plan is None:
+                obs_plan = analyze_project_observability(self.cfg, project)
+                mon_summary = {
+                    "heartbeat_attr": obs_plan["monitor_profile"].get("heartbeat_attr"),
+                    "stage_probes": obs_plan["monitor_profile"].get("stage_probes"),
+                    "qapp_bindings": obs_plan["qapp_bindings"],
+                }
 
             history.append(IterationRecord(idx, agent_res, bp_raw, build_out, cmp_out, eval_outcome=eval_dict))
             result = LoopResult(
@@ -375,7 +484,7 @@ class VisionHarnessLoop:
                 )
 
             resolved_share = self._maybe_export_share(
-                allow_apply=allow_apply,
+                allow_apply=allow_apply and ds_enabled and ds_export_share,
                 share_dir=share_dir,
                 deploy_out=deploy_out,
                 project=project,
@@ -425,6 +534,11 @@ class VisionHarnessLoop:
         build_out: BuildOutcome,
         cmp_out: Mapping[str, Any] | None,
         obs_plan: Mapping[str, Any] | None,
+        window_mode: str = "minimized",
+        optimize_enabled: bool = True,
+        optimize_max_trials: int | None = None,
+        optimize_prompt_template: str | None = None,
+        deploy_enabled: bool = True,
     ) -> tuple[
         bool,
         SampleEvalSummary | None,
@@ -436,7 +550,7 @@ class VisionHarnessLoop:
     ]:
         exec_cli = builder.executor
         start_res = exec_cli.run(
-            ["host", "start", "--project", project, "--window", "minimized", "--run"],
+            ["host", "start", "--project", project, "--window", window_mode, "--run"],
             timeout_s=90.0,
             background_possible=True,
         )
@@ -463,7 +577,7 @@ class VisionHarnessLoop:
 
                 opt_res: OptimizationResult | None = None
                 best_params: dict[str, str] = {}
-                if acc_spec.tunable_params and (not eval_summary.passed or acc_spec.max_optimize_rounds > 0):
+                if optimize_enabled and acc_spec.tunable_params and (not eval_summary.passed or acc_spec.max_optimize_rounds > 0):
                     self._emit(
                         on_event,
                         stage="optimize",
@@ -477,6 +591,8 @@ class VisionHarnessLoop:
                         agent=self.agent,
                         harness_root=self.harness_root,
                         on_event=on_event,
+                        prompt_template=optimize_prompt_template,
+                        max_trials_override=optimize_max_trials,
                     )
                     opt_res = optimizer.optimize(project, acc_spec, alias_map=alias_map)
                     best_params = dict(opt_res.best_params)
@@ -563,6 +679,10 @@ class VisionHarnessLoop:
                         "pending_human_review",
                         None,
                     )
+
+                if not deploy_enabled:
+                    exec_cli.run(["host", "stop", "--discard"], timeout_s=20.0)
+                    return True, eval_summary, opt_res, None, advisory, "approved", None
 
                 self._emit(on_event, stage="deploy", iteration=iteration, project=project, best_params=best_params)
                 snapshot_loop = LoopResult(
@@ -651,19 +771,19 @@ class VisionHarnessLoop:
         acceptance: AcceptanceSpec | None,
         iteration: int,
         feedback: str | None,
+        prompt_template: str = DEFAULT_BLUEPRINT_PROMPT,
     ) -> str:
+        topics_str = ", ".join(skill_ctx.get("topics", [])) or "none"
+        header = format_prompt_template(
+            prompt_template or DEFAULT_BLUEPRINT_PROMPT,
+            iteration=iteration,
+            project=project,
+            overwrite=overwrite,
+            goal=goal,
+            topics=topics_str,
+        )
         lines = [
-            f"You are designing an MVPlatform vision project blueprint (iteration {iteration}).",
-            f"Target project name: {project} (overwrite={overwrite}).",
-            f"User requirement:\n{goal}",
-            "",
-            "Design & Progressive-Disclosure Rules:",
-            "- You have 2 slim read-only MCP tools: `vcli_skill` (actions: list, show, context) and `vcli_read` (runs read-only CLI commands like ['algo','info','颜色统计工具'], ['algo','list','--lib','PowerCV'], ['comp','info','proj','comp'], ['diagnose','proj']).",
-            f"- Available Level-2 skill topics via `vcli_skill(action='show', topic=...)`: {', '.join(skill_ctx.get('topics', []))}.",
-            "- Never invent slot names, property names, or algorithm names; inspect exact schemas and Com_dll UI definitions via `vcli_read` when unsure.",
-            "- Observability-by-design: keep `ensure_webapi=true` and prefer clean detector/aggregator/output nodes so QApp & `monitor_profile.json` can observe every stage cleanly.",
-            "- Do NOT compute canvas pixel coordinates; the deterministic compiler auto-layouts nodes and orthogonal wires.",
-            "- Multi-detector fusion (`检测结果综合`): edges targeting `<synth>:检测结果接收槽位1..N` are auto-expanded into new slots automatically.",
+            header,
             "",
             "Ready Algorithms (with XML template):",
             json.dumps(skill_ctx.get("ready_algorithms", []), ensure_ascii=False),

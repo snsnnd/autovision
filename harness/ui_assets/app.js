@@ -1,7 +1,10 @@
 (() => {
   const state = {
-    agent: "cc",
+    agent: "pi",
     agentsMeta: {},
+    pipelineStages: [],
+    promptCatalog: [],
+    prompts: {},
     activeLocId: null,
     selectedProject: null,
     selectedRunId: null,
@@ -630,18 +633,20 @@
     }
 
     const propRows = targetProps.length
-      ? targetProps.slice(0, 14).map(([k, v]) => `
-          <div class="param-row" data-prop-row="${esc(k)}">
-            <input type="text" class="input-clean" value="${esc(k)}" readonly />
-            <input type="text" class="input-clean canvas-prop-val" data-prop-key="${esc(k)}" value="${esc(v)}" />
-            <button type="button" class="btn-soft btn-save-canvas-prop" data-target-comp="${esc(targetComp)}" data-prop-key="${esc(k)}">保存</button>
-          </div>`).join("")
+      ? `<div class="ro-props-grid">
+          ${targetProps.slice(0, 18).map(([k, v]) => `
+            <div class="ro-prop-row" title="${esc(k)}: ${esc(v)}">
+              <span class="ro-prop-key">${esc(k)}</span>
+              <span class="ro-prop-val">${esc(v)}</span>
+            </div>`).join("")}
+        </div>`
       : `<div class="empty-note">该节点为纯路由/转发组件，无业务可调参数。</div>`;
 
     box.innerHTML = `
       <div class="card-head-row">
-        <h4>节点检视：${esc(node.name)}${toolDetails.length ? `（${toolDetails.length} 个算子工具）` : ""}</h4>
-        <div style="display:flex;gap:6px;">
+        <h4>只读节点检视：${esc(node.name)}${toolDetails.length ? `（${toolDetails.length} 个算子工具）` : ""}</h4>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="mini-btn" id="btn-ask-pi-node" title="预填调整需求并交给 Pi 执行">让 Pi 调整</button>
           ${node.is_detector ? `<button type="button" class="mini-btn" id="btn-jump-node-image">看该检测器图像</button>` : ""}
           <button type="button" class="mini-btn" id="btn-close-inspector">收起</button>
         </div>
@@ -651,6 +656,20 @@
       ${propRows}`;
     box.classList.remove("hidden");
 
+    const askPiBtn = $("btn-ask-pi-node");
+    if (askPiBtn) {
+      askPiBtn.addEventListener("click", () => {
+        const proj = state.selectedProject || "当前工程";
+        const scope = toolDetails.length ? `节点 ${node.name} 的算子工具 ${targetComp}` : `节点 ${node.name}`;
+        const goalInp = $("input-goal");
+        if (goalInp) {
+          goalInp.value = `请检查并调整工程 ${proj} 中${scope}的参数配置，然后重新验证结果。`;
+        }
+        switchStageMode("chat");
+        if (goalInp) goalInp.focus();
+        showToast(`已将 ${scope} 预填到对话输入框，可补充目标值后启动 Pi`);
+      });
+    }
     const jumpBtn = $("btn-jump-node-image");
     if (jumpBtn) {
       jumpBtn.addEventListener("click", () => {
@@ -670,38 +689,6 @@
       btn.addEventListener("click", () => {
         state.canvasSelectedToolIdx = Number(btn.dataset.canvasToolIdx || 0);
         renderCanvasInspector(node);
-      });
-    });
-    box.querySelectorAll(".btn-save-canvas-prop").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const key = btn.dataset.propKey;
-        const comp = btn.dataset.targetComp || node.name;
-        const inp = box.querySelector(`.canvas-prop-val[data-prop-key="${CSS.escape(key)}"]`);
-        if (!inp || !state.selectedProject) return;
-        btn.disabled = true;
-        try {
-          const out = await api(`/api/projects/${encodeURIComponent(state.selectedProject)}/prop`, {
-            method: "POST",
-            body: JSON.stringify({
-              loc_id: state.activeLocId,
-              component: comp,
-              property: key,
-              value: inp.value,
-            }),
-          });
-          if (out.project_data) {
-            state.currentProjData = out.project_data;
-            renderMvpCanvas(out.project_data, { fit: false });
-            const refreshed = (out.project_data.canvas_nodes || []).find((x) => x.name === node.name);
-            if (refreshed) renderCanvasInspector(refreshed);
-            renderRequirementsPanel(out.project_data);
-          }
-          showToast(`已保存 ${comp}.${key} = ${inp.value}`);
-        } catch (err) {
-          showToast(`保存失败：${err.message}`, true);
-        } finally {
-          btn.disabled = false;
-        }
       });
     });
   }
@@ -900,8 +887,8 @@
     const ws = projData.workspace || {};
     $("requirements-text").value = ws.requirements_text || "";
     $("plan-text").value = ws.plan_notes || "";
-    if ($("req-system-prompt") && ws.system_prompt !== undefined) {
-      $("req-system-prompt").value = ws.system_prompt || "";
+    if ($("req-system-prompt")) {
+      $("req-system-prompt").value = ws.system_prompt || state.prompts.workspace_analyze || "";
     }
     const badge = $("req-confirm-badge");
     if (badge) {
@@ -1538,7 +1525,7 @@
         method: "POST",
         body: JSON.stringify({
           loc_id: state.activeLocId,
-          agent: $("select-agent").value,
+          agent: "pi",
           agent_options: agentOptions,
           system_prompt: $("req-system-prompt") ? $("req-system-prompt").value.trim() : undefined,
         }),
@@ -1802,16 +1789,13 @@
   async function loadAgents() {
     const data = await api("/api/agents");
     state.agentsMeta = data.agents || {};
-    if (data.default_agent && state.agentsMeta[data.default_agent]) {
-      state.agent = data.default_agent;
-    }
-    $("select-agent").value = state.agent;
+    state.agent = "pi";
     renderQuickAgentControls();
     renderAgentSettingsPanel();
   }
 
   function renderQuickAgentControls() {
-    const meta = state.agentsMeta[state.agent];
+    const meta = state.agentsMeta.pi || Object.values(state.agentsMeta)[0];
     const modelSel = $("select-agent-model");
     const effSel = $("select-agent-effort");
     if (!meta) {
@@ -1821,7 +1805,7 @@
     }
     const fields = meta.fields || [];
     const modelField = fields.find((f) => f.key === "model");
-    const effField = fields.find((f) => f.key === "effort" || f.key === "thinking");
+    const effField = fields.find((f) => f.key === "thinking" || f.key === "effort");
 
     if (modelField) {
       const opts = [`<option value="">默认: ${esc(modelField.native_default || "原生")}</option>`];
@@ -1838,7 +1822,7 @@
     if (effField) {
       effSel.dataset.fieldKey = effField.key;
       effSel.innerHTML = (effField.options || []).map((o) =>
-        `<option value="${esc(o)}">${o ? `深度: ${esc(o)}` : `深度: ${esc(effField.native_default || "auto")}`}</option>`
+        `<option value="${esc(o)}">${o ? `思考: ${esc(o)}` : `思考: ${esc(effField.native_default || "low")}`}</option>`
       ).join("");
       effSel.value = effField.value || "";
       effSel.classList.remove("hidden");
@@ -1848,34 +1832,18 @@
   }
 
   function renderAgentSettingsPanel() {
-    const cardsEl = $("agent-cards-list");
     const summaryEl = $("agent-native-summary");
     const fieldsEl = $("agent-fields-container");
-    if (!cardsEl || !summaryEl || !fieldsEl) return;
+    if (!summaryEl || !fieldsEl) return;
 
-    const list = Object.values(state.agentsMeta);
-    cardsEl.innerHTML = list.map((a) => `
-      <button type="button" class="layout-card ${a.id === state.agent ? "active" : ""}" data-agent-card="${esc(a.id)}">
-        <strong>${esc(a.label)}</strong>
-        <span><span class="dot ${a.installed ? "ok" : ""}"></span> ${a.installed ? "本机已就绪" : "未检测到命令"}</span>
-      </button>`).join("");
-
-    cardsEl.querySelectorAll("[data-agent-card]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.agent = btn.dataset.agentCard;
-        $("select-agent").value = state.agent;
-        renderQuickAgentControls();
-        renderAgentSettingsPanel();
-      });
-    });
-
-    const cur = state.agentsMeta[state.agent];
+    const cur = state.agentsMeta.pi || Object.values(state.agentsMeta)[0];
     if (!cur) return;
+    const ns = cur.native_summary || {};
     summaryEl.innerHTML = `
-      <h4>原生环境与继承配置</h4>
-      <div class="mono" style="font-size:11.5px;">可执行文件: ${esc(cur.executable || "未安装")}</div>
-      <div class="mono muted" style="font-size:11.5px;margin-top:3px;">原生配置: ${esc(cur.native_config_path)}</div>
-      <div class="mono muted" style="font-size:11.5px;margin-top:3px;">继承摘要: ${esc(JSON.stringify(cur.native_summary || {}))}</div>`;
+      <h4>Pi 运行时与桌面端环境状态</h4>
+      <div class="mono" style="font-size:11.5px;">可执行入口: ${esc(cur.executable || "未检测到 node/pi")}${ns.bundled_runtime ? ` · 桌面包: ${esc(ns.bundled_runtime)}` : ""}</div>
+      <div class="mono muted" style="font-size:11.5px;margin-top:3px;">原生配置目录: ${esc(cur.native_config_path)}</div>
+      <div class="mono muted" style="font-size:11.5px;margin-top:3px;">已登录服务商: ${esc((ns.auth_providers || []).join("、") || "（未读取到 auth.json，可下方填 Key）")} · 可选模型数: ${(ns.models || []).length}</div>`;
 
     fieldsEl.innerHTML = (cur.fields || []).map((f) => {
       const fullCls = f.type === "textarea" || f.type === "boolean" ? "full" : "";
@@ -1913,10 +1881,11 @@
             <textarea rows="2" class="input-clean" data-agent-field="${esc(f.key)}">${esc(val)}</textarea>
           </div>`;
       }
+      const inpType = f.type === "number" ? "number" : (f.type === "password" ? "password" : "text");
       return `
         <div class="agent-field">
           <label>${esc(f.label)}</label>
-          <input type="${f.type === "number" ? "number" : "text"}" class="input-clean" data-agent-field="${esc(f.key)}" value="${esc(val)}" placeholder="${esc(f.placeholder || "")}" />
+          <input type="${inpType}" class="input-clean" data-agent-field="${esc(f.key)}" value="${esc(val)}" placeholder="${esc(f.placeholder || "")}" autocomplete="off" />
         </div>`;
     }).join("");
   }
@@ -1932,8 +1901,8 @@
       const res = await api("/api/agents", {
         method: "POST",
         body: JSON.stringify({
-          agent: state.agent,
-          default_agent: state.agent,
+          agent: "pi",
+          default_agent: "pi",
           values,
           sync_native: $("chk-sync-native").checked,
         }),
@@ -1941,17 +1910,186 @@
       state.agentsMeta = res.agents || state.agentsMeta;
       renderQuickAgentControls();
       renderAgentSettingsPanel();
-      showToast(res.native_synced ? "已保存工作台配置并同步写回原生配置" : "已保存智能体配置");
+      showToast(res.native_synced ? "已保存 Pi 配置并同步 auth.json" : "已保存 Pi 智能体配置");
     } catch (err) {
       showToast(`保存失败：${err.message}`, true);
     }
   });
 
-  $("select-agent").addEventListener("change", () => {
-    state.agent = $("select-agent").value;
-    renderQuickAgentControls();
-    renderAgentSettingsPanel();
-  });
+  async function loadHarnessConfig() {
+    try {
+      const data = await api("/api/harness/config");
+      state.pipelineStages = data.pipeline || [];
+      state.prompts = data.prompts || {};
+      state.promptCatalog = data.prompt_catalog || [];
+      renderPipelineSettings();
+      renderPromptsSettings();
+      if ($("req-system-prompt") && !$("req-system-prompt").value.trim() && state.prompts.workspace_analyze) {
+        $("req-system-prompt").value = state.prompts.workspace_analyze;
+      }
+    } catch (_) {}
+  }
+
+  function renderPipelineSettings() {
+    const box = $("pipeline-stages-list");
+    if (!box) return;
+    const paramMeta = {
+      max_iterations: { label: "最大迭代轮数", type: "number", min: 1, max: 10 },
+      ensure_webapi: { label: "默认注入 WebApi 监控", type: "boolean" },
+      require_structural_match: { label: "强制基准结构一致", type: "boolean" },
+      window_mode: { label: "宿主启动窗口", type: "select", options: ["minimized", "hidden", "normal"] },
+      max_trials: { label: "最大试调次数", type: "number", min: 1, max: 50 },
+      auto_approve: { label: "跳过等待自动批准", type: "boolean" },
+      export_share: { label: "同时导出共享交付包", type: "boolean" },
+    };
+    box.innerHTML = (state.pipelineStages || []).map((st, idx) => {
+      const params = st.params || {};
+      const paramsHtml = Object.entries(params).map(([pk, pv]) => {
+        const pm = paramMeta[pk] || { label: pk, type: typeof pv === "boolean" ? "boolean" : (typeof pv === "number" ? "number" : "text") };
+        if (pm.type === "boolean") {
+          return `<label class="pipeline-param-item chk"><input type="checkbox" data-stage-param="${esc(st.id)}:${esc(pk)}" ${pv ? "checked" : ""} /> ${esc(pm.label)}</label>`;
+        }
+        if (pm.type === "select") {
+          return `<label class="pipeline-param-item"><span>${esc(pm.label)}</span><select class="input-clean" data-stage-param="${esc(st.id)}:${esc(pk)}">${(pm.options || []).map((o) => `<option value="${esc(o)}" ${String(pv) === String(o) ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></label>`;
+        }
+        return `<label class="pipeline-param-item"><span>${esc(pm.label)}</span><input type="${pm.type === "number" ? "number" : "text"}" class="input-clean" style="width:74px;" ${pm.min ? `min="${pm.min}"` : ""} ${pm.max ? `max="${pm.max}"` : ""} data-stage-param="${esc(st.id)}:${esc(pk)}" value="${esc(pv)}" /></label>`;
+      }).join("");
+
+      return `
+        <div class="pipeline-stage-card ${st.enabled === false ? "disabled" : ""}" data-stage-card="${esc(st.id)}">
+          <div class="pipeline-stage-head">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+              <label class="chk" style="font-weight:600;">
+                <input type="checkbox" data-stage-enable="${esc(st.id)}" ${st.enabled !== false ? "checked" : ""} ${st.locked ? "disabled" : ""} />
+                <span>${idx + 1}. ${esc(st.name)}</span>
+              </label>
+              <span class="badge mono">${esc(st.id)}</span>
+              ${st.locked ? `<span class="badge">核心必选</span>` : ""}
+            </div>
+            <div style="display:flex;gap:4px;flex-shrink:0;">
+              <button type="button" class="mini-btn" data-stage-move="${idx}:-1" ${idx === 0 || st.locked ? "disabled" : ""} title="上移">↑</button>
+              <button type="button" class="mini-btn" data-stage-move="${idx}:1" ${idx === state.pipelineStages.length - 1 || st.locked ? "disabled" : ""} title="下移">↓</button>
+            </div>
+          </div>
+          <div class="setting-sub">${esc(st.description || "")}</div>
+          ${paramsHtml ? `<div class="pipeline-params-row">${paramsHtml}</div>` : ""}
+        </div>`;
+    }).join("");
+
+    box.querySelectorAll("[data-stage-enable]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const sid = chk.dataset.stageEnable;
+        const item = state.pipelineStages.find((x) => x.id === sid);
+        if (item && !item.locked) item.enabled = chk.checked;
+        renderPipelineSettings();
+      });
+    });
+    box.querySelectorAll("[data-stage-move]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [idxStr, deltaStr] = btn.dataset.stageMove.split(":");
+        const i = Number(idxStr), d = Number(deltaStr), ni = i + d;
+        if (ni < 0 || ni >= state.pipelineStages.length) return;
+        if (state.pipelineStages[i].locked || state.pipelineStages[ni].locked) return;
+        const tmp = state.pipelineStages[i];
+        state.pipelineStages[i] = state.pipelineStages[ni];
+        state.pipelineStages[ni] = tmp;
+        renderPipelineSettings();
+      });
+    });
+    box.querySelectorAll("[data-stage-param]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const [sid, pk] = inp.dataset.stageParam.split(":");
+        const item = state.pipelineStages.find((x) => x.id === sid);
+        if (!item) return;
+        item.params = item.params || {};
+        item.params[pk] = inp.type === "checkbox" ? inp.checked : (inp.type === "number" ? Number(inp.value || 1) : inp.value);
+      });
+    });
+  }
+
+  function renderPromptsSettings() {
+    const box = $("prompts-editor-list");
+    if (!box) return;
+    box.innerHTML = (state.promptCatalog || []).map((p) => `
+      <div class="prompt-card" data-prompt-card="${esc(p.key)}">
+        <div class="pipeline-stage-head">
+          <div>
+            <strong>${esc(p.title)}</strong>
+            <div class="setting-sub">${esc(p.usage || "")}</div>
+          </div>
+          <span class="badge mono" title="可用模板变量">${esc(p.placeholders || "")}</span>
+        </div>
+        <textarea class="input-clean" rows="4" data-prompt-input="${esc(p.key)}">${esc(p.value || "")}</textarea>
+      </div>`).join("");
+  }
+
+  if ($("btn-pipeline-save")) {
+    $("btn-pipeline-save").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/harness/pipeline", {
+          method: "POST",
+          body: JSON.stringify({ pipeline: state.pipelineStages }),
+        });
+        state.pipelineStages = res.pipeline || state.pipelineStages;
+        renderPipelineSettings();
+        showToast("已保存 Harness 业务流程编排");
+      } catch (err) {
+        showToast(`保存流程失败：${err.message}`, true);
+      }
+    });
+  }
+  if ($("btn-pipeline-reset")) {
+    $("btn-pipeline-reset").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/harness/pipeline", { method: "POST", body: JSON.stringify({ reset: true }) });
+        state.pipelineStages = res.pipeline || [];
+        renderPipelineSettings();
+        showToast("已恢复默认流程编排");
+      } catch (err) {
+        showToast(`重置失败：${err.message}`, true);
+      }
+    });
+  }
+  if ($("btn-prompts-save")) {
+    $("btn-prompts-save").addEventListener("click", async () => {
+      const updates = {};
+      document.querySelectorAll("[data-prompt-input]").forEach((el) => {
+        updates[el.dataset.promptInput] = el.value;
+      });
+      try {
+        const res = await api("/api/harness/prompts", {
+          method: "POST",
+          body: JSON.stringify({ prompts: updates }),
+        });
+        state.prompts = res.prompts || state.prompts;
+        state.promptCatalog = res.prompt_catalog || state.promptCatalog;
+        if ($("req-system-prompt") && state.prompts.workspace_analyze) {
+          $("req-system-prompt").value = state.prompts.workspace_analyze;
+        }
+        renderPromptsSettings();
+        showToast("已保存全量 Harness 提示词");
+      } catch (err) {
+        showToast(`保存提示词失败：${err.message}`, true);
+      }
+    });
+  }
+  if ($("btn-prompts-reset")) {
+    $("btn-prompts-reset").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/harness/prompts", { method: "POST", body: JSON.stringify({ reset: true }) });
+        state.prompts = res.prompts || {};
+        state.promptCatalog = res.prompt_catalog || [];
+        if ($("req-system-prompt") && state.prompts.workspace_analyze) {
+          $("req-system-prompt").value = state.prompts.workspace_analyze;
+        }
+        renderPromptsSettings();
+        showToast("已恢复全部默认提示词");
+      } catch (err) {
+        showToast(`恢复失败：${err.message}`, true);
+      }
+    });
+  }
+
   $("chk-telemetry-enabled").addEventListener("change", updateTelemetryConfig);
   $("btn-save-telemetry-url").addEventListener("click", updateTelemetryConfig);
 
@@ -1982,7 +2120,7 @@
       reference_project: $("input-reference").value.trim() || null,
       requirements_text: $("requirements-text").value.trim() || undefined,
       plan_notes: $("plan-text").value.trim() || undefined,
-      agent: $("select-agent").value,
+      agent: "pi",
       agent_options: agentOptions,
       allow_apply: mode !== "dry",
       allow_live: mode === "live" || mode === "live_auto",
@@ -2009,5 +2147,6 @@
   loadOverview();
   loadAlgos();
   loadAgents();
+  loadHarnessConfig();
   loadTelemetryConfig();
 })();

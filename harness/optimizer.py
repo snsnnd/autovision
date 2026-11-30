@@ -12,6 +12,7 @@ from .acceptance import AcceptanceSpec, SampleEvalSummary, SampleEvaluator
 from .agents import AgentAdapter
 from .executor import CliExecutor
 from .guard import RecoveryAnchor, WriteGuard
+from .pipeline import DEFAULT_OPTIMIZER_PROMPT, format_prompt_template
 
 TUNE_CANDIDATE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -72,6 +73,8 @@ class ParameterOptimizer:
         agent: AgentAdapter | None = None,
         harness_root: Path | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        prompt_template: str | None = None,
+        max_trials_override: int | None = None,
     ) -> None:
         self.executor = executor
         self.evaluator = evaluator
@@ -79,6 +82,8 @@ class ParameterOptimizer:
         self.agent = agent
         self.harness_root = harness_root
         self.on_event = on_event
+        self.prompt_template = prompt_template or DEFAULT_OPTIMIZER_PROMPT
+        self.max_trials_override = max_trials_override
 
     def optimize(
         self,
@@ -106,6 +111,11 @@ class ParameterOptimizer:
             )
 
         # 1. Deterministic candidate combinations from tunable_params
+        eff_max_rounds = (
+            max(1, int(self.max_trials_override))
+            if self.max_trials_override is not None
+            else spec.max_optimize_rounds
+        )
         resolved_params = [
             (_resolve_attr(p.attribute, aliases), p.candidates)
             for p in spec.tunable_params
@@ -116,7 +126,7 @@ class ParameterOptimizer:
             keys = [k for k, _ in resolved_params]
             for combo in itertools.product(*(vals for _, vals in resolved_params)):
                 candidate_dicts.append(("grid", dict(zip(keys, combo))))
-                if len(candidate_dicts) >= spec.max_optimize_rounds:
+                if len(candidate_dicts) >= eff_max_rounds:
                     break
 
         trial_idx = 0
@@ -131,7 +141,7 @@ class ParameterOptimizer:
                     break
 
         # 2. Agent-guided fallback rounds if grid didn't pass and agent is available
-        while not best_eval.passed and self.agent is not None and trial_idx < spec.max_optimize_rounds:
+        while not best_eval.passed and self.agent is not None and trial_idx < eff_max_rounds:
             trial_idx += 1
             proposed = self._ask_agent_params(spec, best_eval, trials, aliases)
             if not proposed:
@@ -196,12 +206,11 @@ class ParameterOptimizer:
             {"attribute": _resolve_attr(p.attribute, aliases), "description": p.description, "candidates": list(p.candidates)}
             for p in spec.tunable_params
         ]
-        prompt = (
-            "You are optimizing MVPlatform algorithm parameters based on failed sample evaluations.\n"
-            f"Tunable attributes: {json.dumps(tunable_desc, ensure_ascii=False)}\n"
-            f"Current best pass_rate={best_eval.pass_rate:.2f}, details={json.dumps(best_eval.as_dict(), ensure_ascii=False)[:3000]}\n"
-            f"Previous trials={json.dumps([t.as_dict() for t in trials[-4:]], ensure_ascii=False)[:2000]}\n"
-            "Return JSON with 'params' mapping qualified attribute names to new candidate string values."
+        prompt = format_prompt_template(
+            self.prompt_template,
+            tunable=json.dumps(tunable_desc, ensure_ascii=False),
+            best_eval=f"pass_rate={best_eval.pass_rate:.2f}, details={json.dumps(best_eval.as_dict(), ensure_ascii=False)[:3000]}",
+            trials=json.dumps([t.as_dict() for t in trials[-4:]], ensure_ascii=False)[:2000],
         )
         res = self.agent.run_json(prompt, TUNE_CANDIDATE_SCHEMA, cwd=self.harness_root, timeout_s=90.0)
         if not res.ok or not isinstance(res.structured_output, Mapping):
