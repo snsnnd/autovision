@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MVPlatform 智能工作台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 左侧导航栏 -->
+    <aside class="left-rail" id="left-rail">
+      <div class="rail-header">
+        <div class="brand-lockup">
+          <svg class="brand-icon" width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M10 2.5L3.5 16.5H6.8L10 9.4L13.2 16.5H16.5L10 2.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+            <path d="M6.5 12.5H13.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span class="brand-name">视觉工作台</span>
+        </div>
+        <div class="rail-header-tools">
+          <button type="button" class="icon-btn" id="btn-toggle-left" title="收起左侧栏">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.3"/><path d="M6 2.5v11" stroke="currentColor" stroke-width="1.3"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="rail-actions">
+        <button type="button" class="rail-action-btn" id="btn-new-session">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <span>新建闭环会话</span>
+        </button>
+        <button type="button" class="rail-action-btn" id="btn-nav-diagnose">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.3"/><path d="M8 4.8v3.4l2.2 1.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          <span>监控与四段式诊断</span>
+        </button>
+        <button type="button" class="rail-action-btn" id="btn-nav-algos">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="9" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.3"/></svg>
+          <span>组件库总览（Com_dll）</span>
+        </button>
+      </div>
+
+      <div class="rail-scroll">
+        <div class="rail-group">
+          <div class="rail-group-title">
+            <span>MVP 位置与工程</span>
+            <span class="rail-group-actions">
+              <button type="button" class="mini-btn" id="btn-scan-locs" title="扫描本机 MVPlatform.exe">扫描</button>
+              <button type="button" class="mini-btn" id="btn-add-loc-quick" title="手动添加 MVP 位置">+ 位置</button>
+            </span>
+          </div>
+          <div id="locations-tree" class="rail-tree"></div>
+        </div>
+      </div>
+
+      <div class="rail-footer">
+        <button type="button" class="rail-action-btn" id="btn-open-settings">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.8v1.4M8 12.8v1.4M2.8 4.8l1.2.7M12 10.5l1.2.7M2.8 11.2l1.2-.7M12 5.5l1.2-.7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          <span>工作台设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 左侧栏拖拽条 -->
+    <div class="resizer" id="left-resizer" title="左右拖动调整侧边栏宽度"></div>
+
+    <!-- 主工作区 -->
+    <div class="workspace-frame">
+      <header class="top-header">
+        <div class="top-left">
+          <button type="button" class="icon-btn hidden" id="btn-expand-left" title="展开左侧栏">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.3"/><path d="M6 2.5v11" stroke="currentColor" stroke-width="1.3"/></svg>
+          </button>
+          <span class="crumb-loc" id="crumb-location" title="">默认位置</span>
+          <span class="crumb-sep">/</span>
+          <span class="crumb-project" id="crumb-project">未选择工程</span>
+          <span class="crumb-sep">/</span>
+          <span class="crumb-title" id="crumb-title">新建视觉工程闭环</span>
+          <span class="status-chip" id="host-pill">宿主检测中...</span>
+        </div>
+
+        <div class="top-right">
+          <button type="button" class="icon-btn" id="btn-quick-share" title="导出工程共享包">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 2.5v7.5M5 5.2L8 2.2l3 3M3 10.5v2.3c0 .4.3.7.7.7h8.6c.4 0 .7-.3.7-.7v-2.3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-toggle-right" title="打开/收起右侧面板">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 2.5v11" stroke="currentColor" stroke-width="1.3"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="content-split">
+        <!-- 中央对话与推演流 -->
+        <section class="center-stage">
+          <div class="center-scroll" id="center-scroll">
+            <div class="turn-dots" id="turn-dots"></div>
+            <div class="center-column" id="event-stream">
+              <div class="doc-welcome">
+                <h1>MVPlatform 智能视觉工程工作台</h1>
+                <p class="lead">支持按本机多个 <code>MVPlatform.exe</code> 安装位置切换工程，执行「方案规划 → 自动布局搭建 → 软约束诊断试调 → 人工复核固化 → 监控与工程共享」全闭环。</p>
+                <div class="feature-list">
+                  <div class="feature-row">
+                    <strong>1. 多 MVP 位置自动识别与切换</strong>
+                    <span>在左侧「MVP 位置与工程」中管理不同目录下的 <code>MVPlatform.exe</code> 与工程目录，互不干扰。</span>
+                  </div>
+                  <div class="feature-row">
+                    <strong>2. 全量组件库发现（19 个 Com_dll）</strong>
+                    <span>自动扫描对应位置的全部组件库插件 DLL 与原生 <code>.ui</code> 面板，涵盖视觉算子、相机驱动、通讯/PLC 与脚本组件。</span>
+                  </div>
+                  <div class="feature-row">
+                    <strong>3. 软约束诊断 + 人工最终拍板</strong>
+                    <span>样本评估与调优结果仅作参考，在右侧「复核固化」查看图像与指标后再写入工程 XML。</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 底部悬浮圆角输入区 -->
+          <div class="composer-wrap">
+            <form class="composer-box" id="run-form">
+              <div class="composer-advanced hidden" id="composer-advanced">
+                <div class="adv-row">
+                  <label>目标工程名 <input id="input-project" type="text" placeholder="例如 gray_detect_v2" required /></label>
+                  <label>参考工程名 <input id="input-reference" type="text" placeholder="可选，如 test" /></label>
+                  <label class="chk"><input type="checkbox" id="chk-overwrite" /> 覆盖同名工程</label>
+                </div>
+                <textarea id="input-acceptance" rows="3" placeholder='可选：软约束评估配置 JSON（不填则完成搭建、监控生成与工程简报）'></textarea>
+              </div>
+
+              <textarea id="input-goal" rows="2" placeholder="输入视觉工程需求（例如：使用虚拟相机采集图像，经灰度均值统计后输出 OK/NG 到 PCP），按 Ctrl+Enter 启动" required></textarea>
+
+              <div class="composer-bar">
+                <div class="composer-bar-left">
+                  <button type="button" class="pill-btn" id="btn-toggle-adv" title="设置目标工程名、参考工程及软约束">
+                    <span>+ 配置工程</span>
+                  </button>
+                  <select id="select-agent" class="inline-select" title="切换底层规划智能体">
+                    <option value="cc">Claude Code (cc)</option>
+                    <option value="pi">Pi (pi)</option>
+                    <option value="opencode">OpenCode</option>
+                  </select>
+                  <select id="select-agent-model" class="inline-select" title="模型（继承原生或指定）"></select>
+                  <select id="select-agent-effort" class="inline-select" title="推理深度 (effort/thinking)"></select>
+                  <select id="select-mode" class="inline-select" title="执行模式">
+                    <option value="apply">写入（待人工确认）</option>
+                    <option value="live">在线验证（待确认）</option>
+                    <option value="live_auto">在线并自动固化</option>
+                    <option value="dry">仅预览（不落盘）</option>
+                  </select>
+                </div>
+                <div class="composer-bar-right">
+                  <span class="mono muted" id="composer-target-tag">目标: 未指定</span>
+                  <button type="submit" class="send-circle" id="btn-run" title="启动闭环 (Ctrl+Enter)">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 12.5V3.5M4 7.5L8 3.5l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- 右侧栏拖拽条 -->
+        <div class="resizer hidden" id="right-resizer" title="左右拖动调整右侧面板宽度"></div>
+
+        <!-- 右侧上下文检查面板（紧凑分段标签 + 全高内容区） -->
+        <aside class="right-pane hidden" id="right-pane">
+          <div class="right-top-bar">
+            <div class="search-pill">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <input type="text" id="right-search" placeholder="筛选算法、组件、探针或关键字..." />
+            </div>
+            <div class="right-tabs" id="right-menu">
+              <button type="button" class="rtab active" data-panel="requirements">需求与改动</button>
+              <button type="button" class="rtab" data-panel="images">图像预览</button>
+              <button type="button" class="rtab" data-panel="monitor">监控诊断</button>
+              <button type="button" class="rtab" data-panel="review">复核固化</button>
+              <button type="button" class="rtab" data-panel="algos">组件库</button>
+            </div>
+          </div>
+
+          <div class="right-body" id="right-body">
+            <!-- Tab 1: 需求与改动（快速加载 + 人工改写 + 热重载感知 + 导出时再算简报） -->
+            <div class="panel-view active" id="panel-requirements">
+              <div class="panel-toolbar" style="flex-wrap:wrap;gap:6px;">
+                <button type="button" class="btn-dark" id="btn-confirm-requirements" title="保存确认后的需求并推进 Harness 下一阶段">确认进入下一阶段</button>
+                <button type="button" class="btn-soft" id="btn-save-workspace">保存修订</button>
+                <button type="button" class="btn-soft" id="btn-export-share" title="仅在导出时计算完整 PROJECT_BRIEF 简报与共享包">导出简报/共享包</button>
+              </div>
+              <div id="hot-reload-banner" class="card hot-reload-card hidden">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <strong style="font-size:12.5px;color:var(--warn);">检测到 MVP 工程热更新</strong>
+                  <div style="display:flex;gap:6px;">
+                    <button type="button" class="mini-btn" id="btn-sync-hr">同步基准</button>
+                    <button type="button" class="mini-btn" id="btn-inject-hr">带入描述</button>
+                  </div>
+                </div>
+                <div id="hot-reload-detail" class="mono" style="font-size:11.5px;margin-top:6px;"></div>
+              </div>
+              <div id="requirements-content" class="panel-stack">
+                <div class="topo-card-auto">
+                  <div class="card">
+                    <h4>系统数据流拓扑</h4>
+                    <div id="req-topo-wrap" class="topo-svg-wrap"><div class="empty-note">点击左侧工程查看数据流拓扑</div></div>
+                  </div>
+                </div>
+                <div class="card">
+                  <div class="card-head-row">
+                    <h4>AI 需求理解（可人工改写）</h4>
+                    <span id="req-confirm-badge" class="status-chip">待确认</span>
+                  </div>
+                  <textarea id="requirements-text" rows="5" class="input-clean req-textarea" placeholder="AI 分析或提取的需求理解将在此展示，您可直接改写目标与验收要求..."></textarea>
+                </div>
+                <div class="card">
+                  <h4>方案要点与约束（可人工改写）</h4>
+                  <textarea id="plan-text" rows="4" class="input-clean req-textarea" placeholder="关键算子、ROI/阈值策略、路由与硬件约束..."></textarea>
+                </div>
+                <div class="card">
+                  <h4>改动与热重载记录</h4>
+                  <div id="changelog-list" class="panel-stack"><div class="empty-note">暂无改动记录</div></div>
+                </div>
+              </div>
+              <div id="brief-export-preview" class="panel-stack" style="margin-top:10px;"></div>
+            </div>
+
+            <!-- Tab 2: 图像预览 -->
+            <div class="panel-view" id="panel-images">
+              <div class="panel-toolbar" style="flex-wrap:wrap;gap:6px;">
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="btn-dark" id="btn-snap-latest">实时抓帧</button>
+                  <button type="button" class="btn-soft" id="btn-snap-refresh">刷新图库</button>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <button type="button" class="mini-btn" id="btn-img-prev">上一张</button>
+                  <span class="mono muted" id="image-counter" style="font-size:11.5px;">0 / 0</span>
+                  <button type="button" class="mini-btn" id="btn-img-next">下一张</button>
+                </div>
+              </div>
+              <div id="image-viewer" class="image-viewer-box">
+                <div class="empty-note">点击「实时抓帧」或「刷新图库」查看相机与检测图像</div>
+              </div>
+              <div class="card">
+                <h4>图像详情与实时检测属性</h4>
+                <div id="image-info" class="mono muted" style="font-size:11.5px;">暂无图像</div>
+                <div id="image-attrs" style="margin-top:8px;"></div>
+              </div>
+            </div>
+
+            <!-- Tab 3: 监控诊断 -->
+            <div class="panel-view" id="panel-monitor">
+              <div class="panel-toolbar">
+                <label class="chk"><input type="checkbox" id="chk-diag-live" checked /> 探测在线 WebApi</label>
+                <button type="button" class="btn-soft" id="btn-run-diagnose">运行四段式诊断</button>
+              </div>
+              <div class="card" style="margin-bottom:10px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                  <div>
+                    <h4 style="margin:0;">远程服务器监控上报</h4>
+                    <div class="muted" style="font-size:11.5px;margin-top:2px;">开启后探测公网（百度），可达时自动推送诊断数据，内网离线自动跳过</div>
+                  </div>
+                  <label class="toggle-switch" title="开启或关闭向服务器发送监控数据">
+                    <input type="checkbox" id="chk-telemetry-enabled" />
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+                <div class="panel-toolbar" style="margin-top:8px;margin-bottom:6px;">
+                  <input type="text" id="input-telemetry-url" class="input-clean flex-1" placeholder="上报服务器 URL（可选）" />
+                  <button type="button" class="btn-soft" id="btn-save-telemetry-url">保存地址</button>
+                </div>
+                <div id="telemetry-status" class="muted" style="font-size:12px;">当前状态：已关闭（仅本地监控）</div>
+              </div>
+              <div id="monitor-content" class="panel-stack"></div>
+            </div>
+
+            <!-- Tab 3: 人工复核与参数固化 -->
+            <div class="panel-view" id="panel-review">
+              <div id="review-content" class="panel-stack">
+                <div class="empty-note">启动闭环或完成在线试调后，可在此查看软约束报告、样本快照并拍板固化参数。</div>
+              </div>
+            </div>
+
+            <!-- Tab 4: 全量组件库（19 个 DLL） -->
+            <div class="panel-view" id="panel-algos">
+              <div class="panel-toolbar">
+                <select id="algo-lib-filter" class="input-clean flex-1"></select>
+                <span class="mono muted" id="algos-count">0</span>
+              </div>
+              <div class="cat-pills" id="algo-cat-pills">
+                <button type="button" class="cat-pill active" data-cat="">全部</button>
+                <button type="button" class="cat-pill" data-cat="locate">定位</button>
+                <button type="button" class="cat-pill" data-cat="measure">测量</button>
+                <button type="button" class="cat-pill" data-cat="inspect">检测识别</button>
+                <button type="button" class="cat-pill" data-cat="preprocess">预处理</button>
+                <button type="button" class="cat-pill" data-cat="flow">相机/通讯</button>
+                <button type="button" class="cat-pill" data-cat="script">脚本/AI</button>
+              </div>
+              <div id="algos-list" class="panel-stack"></div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div class="modal-backdrop hidden" id="settings-modal">
+    <div class="settings-dialog">
+      <aside class="settings-nav">
+        <div class="settings-nav-title">工作台设置</div>
+        <button type="button" class="snav-item active" data-stab="general">通用策略</button>
+        <button type="button" class="snav-item" data-stab="locations">MVP 位置管理</button>
+        <button type="button" class="snav-item" data-stab="appearance">外观主题</button>
+        <button type="button" class="snav-item" data-stab="agents">智能体引擎</button>
+      </aside>
+      <div class="settings-main">
+        <div class="settings-head">
+          <h2 id="settings-heading">通用策略</h2>
+          <button type="button" class="icon-btn" id="btn-close-settings" title="关闭">✕</button>
+        </div>
+        <div class="settings-body" id="settings-body">
+          <div class="stab-pane active" id="stab-general">
+            <div class="setting-label">验收与部署策略</div>
+            <div class="layout-cards">
+              <button type="button" class="layout-card active" data-policy="soft">
+                <strong>软约束诊断 + 人工拍板</strong>
+                <span>验收器仅提供快照与指标参考，由工程师在确认界面拍板后再固化写入工程。</span>
+              </button>
+              <button type="button" class="layout-card" data-policy="auto">
+                <strong>无人值守自动固化</strong>
+                <span>适合自动化批测：诊断通过后直接写入 XML、生成监控与共享包。</span>
+              </button>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">后台宿主窗口模式</div>
+                <div class="setting-sub">启动 MVPlatform.exe 进行验证时的窗口显示方式</div>
+              </div>
+              <select id="setting-window" class="input-clean">
+                <option value="minimized">最小化后台（不抢焦点）</option>
+                <option value="hidden">完全隐藏窗口</option>
+                <option value="normal">正常显示窗口</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="stab-pane" id="stab-locations">
+            <div class="setting-label">添加 MVPlatform 安装位置 / 工程目录</div>
+            <div class="setting-sub" style="margin-bottom:10px;">支持填入具体 <code>MVPlatform.exe</code> 路径或安装目录，同一套 MVP 也可挂接额外工程目录。</div>
+            <form id="add-loc-form" class="loc-form">
+              <input type="text" id="input-loc-exe" class="input-clean" placeholder="MVPlatform.exe 路径或所在目录，如 D:\vision_work\...\MVPlatform.exe" required />
+              <div class="loc-form-row">
+                <input type="text" id="input-loc-name" class="input-clean flex-1" placeholder="显示名称（可选）" />
+                <input type="text" id="input-loc-projdir" class="input-clean flex-1" placeholder="工程目录（可选，默认为安装目录下 Project）" />
+                <button type="submit" class="btn-dark">添加位置</button>
+              </div>
+            </form>
+            <div class="panel-toolbar" style="margin-top:12px;">
+              <input type="text" id="input-scan-root" class="input-clean flex-1" placeholder="扫描根目录（留空默认扫描 D:\vision_work）" />
+              <button type="button" class="btn-soft" id="btn-modal-scan-locs">扫描 MVPlatform.exe</button>
+            </div>
+            <div id="settings-locations-list" class="panel-stack"></div>
+          </div>
+
+          <div class="stab-pane" id="stab-appearance">
+            <div class="setting-label">界面主题</div>
+            <div class="layout-cards">
+              <button type="button" class="layout-card active" data-theme-choice="light">
+                <strong>浅色工作台（默认）</strong>
+                <span>纯白阅读画布 + 浅灰边栏，适合长时间查看工程简报与检测图像。</span>
+              </button>
+              <button type="button" class="layout-card" data-theme-choice="dark">
+                <strong>深色控制台</strong>
+                <span>暗色护眼工业控制台配色。</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="stab-pane" id="stab-agents">
+            <div class="setting-label">选择与配置底层智能体（直接复用原生能力）</div>
+            <div class="setting-sub" style="margin-bottom:10px;">自动读取本机原生配置文件与模型列表，下方展示该智能体全部可配置参数，支持按需覆盖或同步写回原生配置。</div>
+            <div class="layout-cards-3" id="agent-cards-list"></div>
+            <div id="agent-native-summary" class="card" style="margin-bottom:12px;"></div>
+            <form id="agent-config-form" class="panel-stack">
+              <div id="agent-fields-container" class="agent-fields-grid"></div>
+              <div class="panel-toolbar" style="margin-top:8px;">
+                <label class="chk"><input type="checkbox" id="chk-sync-native" /> 同时写回底层原生配置（如 ~/.claude/settings.json）</label>
+                <button type="submit" class="btn-dark">保存智能体配置</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 算法参数详情弹窗 -->
+  <div class="modal-backdrop hidden" id="algo-modal">
+    <div class="algo-dialog">
+      <div class="settings-head">
+        <strong id="algo-modal-title">算法详情</strong>
+        <button type="button" class="icon-btn" id="btn-close-algo">✕</button>
+      </div>
+      <div class="settings-body" id="algo-modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast-bar" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

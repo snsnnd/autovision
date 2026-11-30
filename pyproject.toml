@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vision-harness"
+version = "0.1.0"
+description = "Clean, orthogonal CLI and Harness for MVPlatform industrial vision projects."
+requires-python = ">=3.11"
+dependencies = [
+    "psutil>=5.9",
+    "Pillow>=10.0",
+]
+
+[project.scripts]
+vcli = "vision_cli.cli:entrypoint"
+
+[tool.setuptools.packages.find]
+include = ["vision_cli*", "harness*"]
