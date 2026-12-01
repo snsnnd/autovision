@@ -52,6 +52,10 @@ class _StubState:
         self.set_response = "OK"
         self.jpg = _make_jpeg_bytes()
         self.bump_on_get = False
+        self.bump_schedule: list[int] = []
+        self.empty_image = False
+        self.log_on_empty_image: Path | None = None
+        self.cmd_result = json.dumps({"status": "ok", "code": 42})
 
 
 def _start_stub_server(state: _StubState):
@@ -82,8 +86,13 @@ def _start_stub_server(state: _StubState):
                     self._send(200, json.dumps(state.info_payload).encode("utf-8"))
             elif route == "get-attributes":
                 names = req.get("attrNames", [])
-                if state.bump_on_get and "检测结果综合-4.检测总数" in names:
-                    state.attrs["检测结果综合-4.检测总数"] = str(int(state.attrs["检测结果综合-4.检测总数"]) + 1)
+                if "检测结果综合-4.检测总数" in names:
+                    if state.bump_schedule:
+                        delta = state.bump_schedule.pop(0)
+                        if delta:
+                            state.attrs["检测结果综合-4.检测总数"] = str(int(state.attrs["检测结果综合-4.检测总数"]) + delta)
+                    elif state.bump_on_get:
+                        state.attrs["检测结果综合-4.检测总数"] = str(int(state.attrs["检测结果综合-4.检测总数"]) + 1)
                 vals = [state.attrs.get(n) for n in names]
                 self._send(200, json.dumps({"attrNames": names, "attrVals": vals}).encode("utf-8"))
             elif route == "set-attributes":
@@ -92,15 +101,23 @@ def _start_stub_server(state: _StubState):
                         state.attrs[k] = v
                 self._send(200, state.set_response.encode("utf-8"))
             elif route == "get-component-image":
-                names = req.get("attrNames", [])
-                payload = {
-                    "attrNames": names,
-                    "imgWidth": [32 for _ in names],
-                    "imgHeight": [24 for _ in names],
-                    "imgType": ["jpg" for _ in names],
-                    "imgData": [base64.b64encode(state.jpg).decode("ascii") for _ in names],
-                }
+                if state.empty_image:
+                    if state.log_on_empty_image is not None:
+                        with open(state.log_on_empty_image, "ab") as lf:
+                            lf.write("WebApi_GetAttrImg:属性(输出图像)图像数据为空\n".encode("gbk"))
+                    payload = {"attrNames": [], "imgWidth": [], "imgHeight": [], "imgType": [], "imgData": []}
+                else:
+                    names = req.get("attrNames", [])
+                    payload = {
+                        "attrNames": names,
+                        "imgWidth": [32 for _ in names],
+                        "imgHeight": [24 for _ in names],
+                        "imgType": ["jpg" for _ in names],
+                        "imgData": [base64.b64encode(state.jpg).decode("ascii") for _ in names],
+                    }
                 self._send(200, json.dumps(payload).encode("utf-8"))
+            elif route == "execute-cmd-json":
+                self._send(200, json.dumps(state.cmd_result).encode("utf-8"))
             else:
                 self._send(404, b"not found")
 
@@ -234,11 +251,8 @@ class HostClientAndRuntimeTests(unittest.TestCase):
                     )
                 self.assertEqual(ctx.exception.details["failure"]["reason"], "no_counter_change")
 
-                # Valid wait + requested attribute
-                state.bump_on_get = True
-                # Only bump during wait, stabilize after wait: simulate by stopping bump after 1st poll
-                orig_attrs = dict(state.attrs)
-                state.attrs = orig_attrs
+                # Cached read at wait=0.0 labels tier cleanly
+                state.bump_on_get = False
                 res = rt_dom.snap(
                     cfg,
                     "颜色统计工具-5",
@@ -249,6 +263,63 @@ class HostClientAndRuntimeTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0)
                 self.assertTrue(out_img.is_file())
+                self.assertEqual(res.data["frame_identity"]["tier"], "cached_read")
+                self.assertEqual(res.data["frame_identity"]["kind"], "cached")
+                self.assertFalse(res.data["frame_identity"]["native"])
+
+                # wait > 0 with single counter advance -> capture_window_stable + derived id
+                state.bump_on_get = False
+                state.bump_schedule = [0, 1, 0]
+                res_w = rt_dom.snap(
+                    cfg,
+                    "颜色统计工具-5",
+                    attrs=["实际均值"],
+                    wait=0.5,
+                    sync_comp="检测结果综合-4",
+                    out=str(out_img),
+                    url=base,
+                )
+                self.assertEqual(res_w.data["frame_identity"]["tier"], "capture_window_stable")
+                self.assertEqual(res_w.data["frame_identity"]["kind"], "derived")
+                self.assertEqual(res_w.data["frame_identity"]["primary_delta"], 1)
+                self.assertEqual(res_w.data["frame_identity"]["confidence"], "high")
+
+                # Optional native frame ID probe upgrades to native_verified when present
+                state.info_payload["attrNames"].append("帧序号")
+                state.info_payload["attrVals"].append("77")
+                state.info_payload["attrTypes"].append(1)
+                state.info_payload["attrRanges"].append("")
+                state.attrs["颜色统计工具-5.帧序号"] = "77"
+                state.bump_schedule = [0, 1, 0]
+                res_nat = rt_dom.snap(
+                    cfg,
+                    "颜色统计工具-5",
+                    attrs=["实际均值"],
+                    wait=0.5,
+                    sync_comp="检测结果综合-4",
+                    out=str(out_img),
+                    url=base,
+                )
+                self.assertTrue(res_nat.data["frame_identity"]["native"])
+                self.assertEqual(res_nat.data["frame_identity"]["tier"], "native_verified")
+                self.assertEqual(res_nat.data["frame_identity"]["native_id"], "77")
+
+                # Empty image auto-extracts GetAttrImg reason from GBK platform log
+                import time as _t
+                bin_dir = Path(tmp) / "fake_bin"
+                (bin_dir / "log").mkdir(parents=True)
+                log_file = bin_dir / "log" / f"{_t.strftime('%Y%m%d')}.log"
+                log_file.write_bytes("ok\n".encode("gbk"))
+                cfg_log = RuntimeConfig.load(bin_dir=bin_dir, project_dir=tmp, state_dir=tmp)
+                state.empty_image = True
+                state.log_on_empty_image = log_file
+                with self.assertRaises(ValidationError) as ctx_empty:
+                    rt_dom.snap(cfg_log, "颜色统计工具-5", attrs=["实际均值"], out=str(out_img), url=base)
+                self.assertTrue(ctx_empty.exception.details["image_diagnostics"]["log_reasons"])
+
+                # execute-cmd-json double JSON decoding
+                cmd_out = rt_dom.attr_cmd(cfg, '{"cmd":"test"}', url=base)
+                self.assertEqual(cmd_out.data["result"], {"status": "ok", "code": 42})
         finally:
             server.shutdown()
             server.server_close()

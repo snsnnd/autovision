@@ -34,6 +34,7 @@ _READ_ONLY_COMMANDS = {
     ("route", "list"),
     ("route", "check"),
     ("host", "status"),
+    ("host", "state"),
     ("host", "verify"),
     ("host", "logs"),
     ("host", "cfg", "get"),
@@ -44,10 +45,14 @@ _READ_ONLY_COMMANDS = {
     ("diagnose",),
 }
 _LIFECYCLE_COMMANDS = {("host", "start"), ("host", "stop")}
-_RUNTIME_WRITE_COMMANDS = {("attr", "set")}
+_RUNTIME_WRITE_COMMANDS = {("attr", "set"), ("attr", "cmd")}
 _OFFLINE_WRITE_COMMANDS = {
     ("project", "new"),
     ("project", "sync"),
+    ("project", "backup"),
+    ("project", "restore"),
+    ("project", "rename"),
+    ("project", "delete"),
     ("algo", "add"),
     ("comp", "add"),
     ("comp", "del"),
@@ -130,6 +135,8 @@ class ExecutionPolicy:
         if cmd == ("host", "start") and "--ensure-webapi" in argv and not self.allow_apply:
             raise PolicyViolation("host start --ensure-webapi requires allow_apply=True")
 
+        if cmd == ("attr", "cmd") and self.allowed_attributes:
+            raise PolicyViolation("attr cmd is blocked when allowed_attributes scope is restricted")
         self._check_project_scope(cmd, tokens, argv)
         return cmd
 
@@ -137,16 +144,19 @@ class ExecutionPolicy:
         if not self.allowed_projects:
             return
         allowed_norm = {self._norm_proj(p) for p in self.allowed_projects}
-        target_proj: str | None = None
+        target_projs: list[str] = []
         if cmd[0] in ("project", "comp", "tool", "route") and len(tokens) > len(cmd):
             if cmd != ("project", "list"):
-                target_proj = tokens[len(cmd)]
+                target_projs.append(tokens[len(cmd)])
+            if cmd == ("project", "rename") and len(tokens) > len(cmd) + 1:
+                target_projs.append(tokens[len(cmd) + 1])
         elif cmd in _LIFECYCLE_COMMANDS or cmd == ("host", "verify"):
             for i, tok in enumerate(argv):
                 if tok == "--project" and i + 1 < len(argv):
-                    target_proj = argv[i + 1]
-        if target_proj is not None and self._norm_proj(target_proj) not in allowed_norm:
-            raise PolicyViolation(f"project {target_proj!r} is outside allowed_projects={self.allowed_projects}")
+                    target_projs.append(argv[i + 1])
+        for tp in target_projs:
+            if self._norm_proj(tp) not in allowed_norm:
+                raise PolicyViolation(f"project {tp!r} is outside allowed_projects={self.allowed_projects}")
 
     def _check_attribute_scope(self, rest: list[str]) -> None:
         if not self.allowed_attributes:

@@ -184,6 +184,31 @@ class AllCliSubcommandsTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertFalse(data["data"]["applied"])
 
+            # 7. host state & project backup / rename / restore / delete + effect_tier
+            rc, data = _run_cli("host", "state", **kw)
+            self.assertEqual(rc, 0)
+            self.assertIn("pending_persist", data["data"])
+
+            rc, bak = _run_cli("project", "backup", "demo", "--apply", **kw)
+            self.assertEqual(rc, 0, bak)
+            self.assertEqual(bak["data"]["effect_tier"], "backed_up")
+            bak_dir = bak["data"]["backup_dir"]
+
+            rc, ren = _run_cli("project", "rename", "demo", "demo_ren", "--apply", **kw)
+            self.assertEqual(rc, 0, ren)
+            self.assertEqual(ren["data"]["effect_tier"], "applied_to_disk")
+            self.assertTrue((proj_dir / "demo_ren.xml").is_file())
+            self.assertFalse((proj_dir / "demo.xml").exists())
+
+            rc, rst = _run_cli("project", "restore", "demo", "--from-backup", bak_dir, "--apply", **kw)
+            self.assertEqual(rc, 0, rst)
+            self.assertTrue((proj_dir / "demo.xml").is_file())
+
+            rc, dlt = _run_cli("project", "delete", "demo_ren", "--apply", **kw)
+            self.assertEqual(rc, 0, dlt)
+            self.assertFalse((proj_dir / "demo_ren.xml").exists())
+            self.assertTrue(Path(dlt["data"]["backup_dir"]).is_dir())
+
     def test_online_cli_subcommands_via_stub(self) -> None:
         real_cfg = RuntimeConfig.load()
         state = _StubState()
@@ -207,6 +232,33 @@ class AllCliSubcommandsTests(unittest.TestCase):
 
                 rc, data = _run_cli("attr", "set", "颜色统计工具-5.区域位置=(1,1),(20,20)", "--strict", "--url", url, **kw)
                 self.assertEqual(rc, 0)
+                self.assertFalse(data["data"]["persisted_to_xml"])
+
+                # attr set --persist queues update & host stop auto-applies to XML
+                p_dir = root / "p"
+                p_dir.mkdir(exist_ok=True)
+                doc = xs.ProjectDocument.blank(p_dir / "stub_proj.xml")
+                comp_tpl_dir = real_cfg.project_dir / "cli_gray_round2_20261127.xml"
+                if comp_tpl_dir.is_file():
+                    doc.add_component("图像检测器", from_text=xs.read_text(comp_tpl_dir))
+                    doc.commit(apply=True, backup_root=root / "s" / "backups", strict=True)
+                else:
+                    doc.commit(apply=True, backup_root=root / "s" / "backups", strict=True)
+                rc, pset = _run_cli(
+                    "attr", "set", "组件管理器.用户注释=persist_ok", "--persist", "--project", "stub_proj", "--url", url, **kw
+                )
+                self.assertEqual(rc, 0, pset)
+                self.assertTrue(pset["data"]["persist_queued"])
+
+                rc, hstop = _run_cli("host", "stop", "--discard", "--project", "stub_proj", **kw)
+                self.assertEqual(rc, 0, hstop)
+                self.assertTrue(hstop["data"]["persisted_plan"]["applied"])
+                self.assertFalse(Path(pset["data"]["persist_plan"]).exists())
+                self.assertEqual(xs.get_prop(xs.read_text(p_dir / "stub_proj.xml"), "用户注释"), "persist_ok")
+
+                rc, cmd_res = _run_cli("attr", "cmd", '{"cmd":"test"}', "--url", url, **kw)
+                self.assertEqual(rc, 0, cmd_res)
+                self.assertEqual(cmd_res["data"]["result"]["status"], "ok")
 
                 out_jpg = root / "snap.jpg"
                 rc, data = _run_cli("snap", "颜色统计工具-5", "--attrs", "实际均值", "--out", str(out_jpg), "--url", url, **kw)

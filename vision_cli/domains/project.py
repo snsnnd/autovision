@@ -405,3 +405,190 @@ def project_diff(cfg: RuntimeConfig, project_a: str, project_b: str) -> CommandR
     if routes_only_a or routes_only_b:
         lines.append(f"  路由差异: only_a={routes_only_a}, only_b={routes_only_b}")
     return CommandResult(data=data, text="\n".join(lines))
+
+
+def project_backup(
+    cfg: RuntimeConfig,
+    project: str,
+    *,
+    tag: str | None = None,
+    apply: bool = False,
+) -> CommandResult:
+    src = cfg.resolve_project_file(project)
+    if not src.is_file():
+        raise UsageError(f"工程不存在: {src}")
+    fp = xs.fingerprint(src)
+    if not apply:
+        return CommandResult(
+            data={
+                "applied": False,
+                "effect_tier": "previewed",
+                "project": src.stem,
+                "path": str(src),
+                "fingerprint": fp,
+                "backup_dir": None,
+            },
+            text=f"预览备份工程: {src}",
+        )
+    bdir, post_fp = xs.backup_file(src, cfg.backup_dir, tag or src.stem)
+    return CommandResult(
+        data={
+            "applied": True,
+            "effect_tier": "backed_up",
+            "project": src.stem,
+            "path": str(src),
+            "fingerprint": post_fp,
+            "backup_dir": str(bdir),
+        },
+        text=f"已备份工程 {src.name} -> {bdir}",
+    )
+
+
+def project_restore(
+    cfg: RuntimeConfig,
+    project: str,
+    *,
+    from_backup: str,
+    apply: bool = False,
+) -> CommandResult:
+    bpath = Path(from_backup).resolve()
+    if bpath.is_dir():
+        xmls = sorted(bpath.glob("*.xml"))
+        if not xmls:
+            raise UsageError(f"备份目录内未找到 XML 文件: {bpath}")
+        bfile = xmls[0]
+    elif bpath.is_file():
+        bfile = bpath
+    else:
+        raise UsageError(f"备份路径不存在: {bpath}")
+
+    raw_text = xs.read_text(bfile)
+    report = xs.validate_text(xs.recalc_verify_len(raw_text), strict=True)
+    if not report.ok:
+        raise ValidationError("备份工程校验未通过，拒绝恢复:\n  " + "\n  ".join(report.errors))
+
+    dst = cfg.resolve_project_file(project)
+    if not apply:
+        return CommandResult(
+            data={
+                "applied": False,
+                "effect_tier": "previewed",
+                "holders": xs.holder_names(),
+                "project": dst.stem,
+                "target": str(dst),
+                "from_backup": str(bfile),
+                "backup_dir": None,
+            },
+            text=f"预览恢复工程: {bfile} -> {dst}",
+        )
+
+    xs.assert_no_holders()
+    pre_backup = None
+    if dst.is_file():
+        pre_backup_dir, _ = xs.backup_file(dst, cfg.backup_dir, f"pre_restore_{dst.stem}")
+        pre_backup = str(pre_backup_dir)
+    xs.atomic_write_bytes(dst, raw_text.encode("utf-8"))
+    post = xs.validate_text(xs.read_text(dst), strict=True)
+    if not post.ok:
+        raise ValidationError("恢复写盘后校验失败")
+    return CommandResult(
+        data={
+            "applied": True,
+            "effect_tier": "applied_to_disk",
+            "persisted_to_disk": True,
+            "project": dst.stem,
+            "path": str(dst),
+            "from_backup": str(bfile),
+            "backup_dir": pre_backup,
+        },
+        text=f"已从备份恢复工程: {dst}",
+    )
+
+
+def project_rename(
+    cfg: RuntimeConfig,
+    project: str,
+    new_name: str,
+    *,
+    apply: bool = False,
+) -> CommandResult:
+    src = cfg.resolve_project_file(project)
+    dst = cfg.resolve_project_file(new_name)
+    if not src.is_file():
+        raise UsageError(f"源工程不存在: {src}")
+    if src.resolve() == dst.resolve():
+        raise UsageError("新工程名不能与原工程名相同")
+    if dst.exists():
+        raise UsageError(f"目标工程已存在: {dst}")
+
+    raw_text = xs.read_text(src)
+    report = xs.validate_text(raw_text, strict=True)
+    if not report.ok:
+        raise ValidationError("源工程校验未通过:\n  " + "\n  ".join(report.errors))
+
+    if not apply:
+        return CommandResult(
+            data={
+                "applied": False,
+                "effect_tier": "previewed",
+                "holders": xs.holder_names(),
+                "old_path": str(src),
+                "new_path": str(dst),
+            },
+            text=f"预览重命名: {src.name} -> {dst.name}",
+        )
+
+    xs.assert_no_holders()
+    bdir, _ = xs.backup_file(src, cfg.backup_dir, f"rename_{src.stem}")
+    xs.atomic_write_bytes(dst, raw_text.encode("utf-8"))
+    post = xs.validate_text(xs.read_text(dst), strict=True)
+    if not post.ok:
+        raise ValidationError("重命名写入后校验失败")
+    src.unlink()
+    return CommandResult(
+        data={
+            "applied": True,
+            "effect_tier": "applied_to_disk",
+            "persisted_to_disk": True,
+            "old_path": str(src),
+            "new_path": str(dst),
+            "backup_dir": str(bdir),
+        },
+        text=f"已重命名工程: {src.name} -> {dst.name}",
+    )
+
+
+def project_delete(
+    cfg: RuntimeConfig,
+    project: str,
+    *,
+    apply: bool = False,
+) -> CommandResult:
+    src = cfg.resolve_project_file(project)
+    if not src.is_file():
+        raise UsageError(f"工程不存在: {src}")
+    if not apply:
+        return CommandResult(
+            data={
+                "applied": False,
+                "effect_tier": "previewed",
+                "holders": xs.holder_names(),
+                "path": str(src),
+                "backup_dir": None,
+            },
+            text=f"预览删除工程（执行时会自动先备份）: {src}",
+        )
+
+    xs.assert_no_holders()
+    bdir, _ = xs.backup_file(src, cfg.backup_dir, f"delete_{src.stem}")
+    src.unlink()
+    return CommandResult(
+        data={
+            "applied": True,
+            "effect_tier": "applied_to_disk",
+            "deleted": True,
+            "path": str(src),
+            "backup_dir": str(bdir),
+        },
+        text=f"已安全删除工程 {src.name}（删除前备份位于 {bdir}）",
+    )

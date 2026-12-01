@@ -150,6 +150,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("project_b")
     p.set_defaults(op="project.diff", handler=lambda a: proj_dom.project_diff(_cfg_from_args(a), a.project_a, a.project_b))
 
+    p = proj_sub.add_parser("backup", parents=[common], help="备份工程 XML 及指纹到 state/backups")
+    p.add_argument("project")
+    p.add_argument("--tag")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(op="project.backup", handler=lambda a: proj_dom.project_backup(_cfg_from_args(a), a.project, tag=a.tag, apply=a.apply))
+
+    p = proj_sub.add_parser("restore", parents=[common], help="从备份目录或 XML 恢复工程（自动先备份现有文件）")
+    p.add_argument("project")
+    p.add_argument("--from-backup", required=True, dest="from_backup")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(op="project.restore", handler=lambda a: proj_dom.project_restore(_cfg_from_args(a), a.project, from_backup=a.from_backup, apply=a.apply))
+
+    p = proj_sub.add_parser("rename", parents=[common], help="安全重命名工程 XML（含严格校验与原件备份）")
+    p.add_argument("project")
+    p.add_argument("new_name")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(op="project.rename", handler=lambda a: proj_dom.project_rename(_cfg_from_args(a), a.project, a.new_name, apply=a.apply))
+
+    p = proj_sub.add_parser("delete", parents=[common], help="安全删除工程 XML（删除前自动备份）")
+    p.add_argument("project")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(op="project.delete", handler=lambda a: proj_dom.project_delete(_cfg_from_args(a), a.project, apply=a.apply))
+
     # comp
     comp_p = sub.add_parser("comp", parents=[common], help="顶层组件实例与属性操作")
     comp_sub = comp_p.add_subparsers(dest="action", required=True)
@@ -321,6 +344,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--check", action="store_true", help="未运行返回 1")
     p.set_defaults(op="host.status", handler=lambda a: host_dom.host_status(_cfg_from_args(a), target=a.target, check=a.check))
 
+    p = host_sub.add_parser("state", parents=[common], help="汇总宿主进程、WebApi、当前工程、工作状态与待固化计划")
+    p.add_argument("--target", choices=["mvp", "console"], default="mvp")
+    p.add_argument("--url")
+    p.set_defaults(op="host.state", handler=lambda a: host_dom.host_state(_cfg_from_args(a), target=a.target, url=a.url))
+
     p = host_sub.add_parser("verify", parents=[common], help="核验宿主进程、工程身份、WebApi 与组件树")
     p.add_argument("--target", choices=["mvp", "console"], default="mvp")
     p.add_argument("--project")
@@ -344,15 +372,19 @@ def build_parser() -> argparse.ArgumentParser:
         webapi_port=a.webapi_port, window_mode=a.window, dry_run=a.dry_run
     ))
 
-    p = host_sub.add_parser("stop", parents=[common], help="优雅停止宿主（绝不修改工程 XML）")
+    p = host_sub.add_parser("stop", parents=[common], help="优雅停止宿主并自动固化待写入的属性计划")
     p.add_argument("--target", choices=["mvp", "console"], default="mvp")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--save", dest="save", action="store_true", default=None)
     g.add_argument("--discard", dest="save", action="store_false")
     p.add_argument("--force", action="store_true")
     p.add_argument("--timeout", type=float, default=8.0)
+    p.add_argument("--no-persist", action="store_true", help="跳过关闭时自动回写待固化属性计划")
+    p.add_argument("--project", help="显式指定待固化工程名（默认从运行中宿主读取）")
+    p.add_argument("--url")
     p.set_defaults(op="host.stop", handler=lambda a: host_dom.host_stop(
-        _cfg_from_args(a), target=a.target, save=a.save, force=a.force, timeout=a.timeout
+        _cfg_from_args(a), target=a.target, save=a.save, force=a.force, timeout=a.timeout,
+        no_persist=a.no_persist, project=a.project, url=a.url
     ))
 
     p = host_sub.add_parser("logs", parents=[common], help="读取并解码 GBK 平台运行日志")
@@ -396,8 +428,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = attr_sub.add_parser("set", parents=[common], help="写入在线属性并读回校验")
     p.add_argument("pairs", nargs="+")
     p.add_argument("--strict", action="store_true")
+    p.add_argument("--persist", action="store_true", help="将已校验的在线修改记入持久化计划，在 host stop 时自动写回 XML")
+    p.add_argument("--project", help="配合 --persist 指定工程名（默认自动查询宿主）")
     p.add_argument("--url")
-    p.set_defaults(op="attr.set", handler=lambda a: rt_dom.attr_set(_cfg_from_args(a), a.pairs, strict=a.strict, url=a.url))
+    p.set_defaults(op="attr.set", handler=lambda a: rt_dom.attr_set(
+        _cfg_from_args(a), a.pairs, strict=a.strict, persist=a.persist, project=a.project, url=a.url
+    ))
+
+    p = attr_sub.add_parser("cmd", parents=[common], help="调用 WebApi execute-cmd-json 并自动二次解包响应 JSON")
+    p.add_argument("cmd_json", help="JSON 指令字符串")
+    p.add_argument("--url")
+    p.set_defaults(op="attr.cmd", handler=lambda a: rt_dom.attr_cmd(_cfg_from_args(a), a.cmd_json, url=a.url))
 
     # snap
     p = sub.add_parser("snap", parents=[common], help="同步采图与指标快照")

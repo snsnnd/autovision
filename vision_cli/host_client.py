@@ -366,3 +366,32 @@ def get_image(base: str, qualified_attr: str, out_fmt: str = "jpg") -> ImagePayl
         img_type=str(data["imgType"][idx] or out_fmt),
         raw_bytes=raw,
     )
+
+
+def execute_cmd_json(base: str, cmd_json: str | dict[str, Any]) -> dict[str, Any]:
+    """Call /mvp/execute-cmd-json and unwrap double-JSON-encoded payloads automatically."""
+    raw_cmd = cmd_json if isinstance(cmd_json, str) else json.dumps(cmd_json, ensure_ascii=False)
+    status, data = post_json(
+        base + "execute-cmd-json",
+        {"cmdJson": raw_cmd},
+        timeout=6.0,
+        expect_json=False,
+    )
+    decoded: Any = data
+    for _ in range(3):
+        if isinstance(decoded, str):
+            stripped = decoded.strip()
+            if stripped.startswith(("{", "[", '"')):
+                try:
+                    decoded = json.loads(stripped)
+                    continue
+                except ValueError:
+                    pass
+        break
+    return {
+        "base": base,
+        "status": status,
+        "cmd": raw_cmd,
+        "raw": data,
+        "result": decoded,
+    }

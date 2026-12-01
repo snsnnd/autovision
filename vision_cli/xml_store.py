@@ -1078,8 +1078,12 @@ class ProjectDocument:
 
         backup_dir_path: Path | None = None
         if not apply:
+            holders = holder_names()
             return {
                 "applied": False,
+                "effect_tier": "previewed",
+                "persisted_to_disk": False,
+                "holders": holders,
                 "path": str(self.path),
                 "actions": list(self.actions),
                 "validation": {
@@ -1114,6 +1118,9 @@ class ProjectDocument:
         self.is_new = False
         return {
             "applied": True,
+            "effect_tier": "applied_to_disk",
+            "persisted_to_disk": True,
+            "holders": [],
             "path": str(self.path),
             "actions": list(self.actions),
             "validation": {

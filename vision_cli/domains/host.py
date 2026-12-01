@@ -101,6 +101,67 @@ def host_verify(
     )
 
 
+def _collect_host_state(cfg: RuntimeConfig, *, target: str = "mvp", url: str | None = None) -> dict[str, Any]:
+    from .. import win_ui
+    from . import runtime as rt_dom
+
+    exe_path, _ = win_ui.target_paths(cfg, target)
+    procs = win_ui.running_processes(exe_path)
+    ports = hc.listening_ports_for_exe(exe_path) if procs else []
+    pids = [p.pid for p in procs]
+    base = None
+    webapi_online = False
+    project_name = None
+    work_state = None
+    components_count = 0
+    if procs and (ports or url):
+        try:
+            base = hc.discover_base(exe_path, url=url, timeout=0.8)
+            attrs = hc.get_attributes(base, ["组件管理器.当前工程名称", "组件管理器.工作状态"])
+            project_name = attrs.get("组件管理器.当前工程名称")
+            work_state = attrs.get("组件管理器.工作状态")
+            components_count = len(hc.get_components(base))
+            webapi_online = True
+        except RuntimeFailure:
+            pass
+    pending_persist: dict[str, int] = {}
+    pdir = cfg.state_dir / "persist_plans"
+    if pdir.is_dir():
+        import json as _json
+        for pf in sorted(pdir.glob("*.json")):
+            try:
+                pdata = _json.loads(pf.read_text(encoding="utf-8"))
+                cnt = len(pdata.get("pairs") or {}) if isinstance(pdata, dict) else 0
+                if cnt:
+                    pending_persist[pf.stem] = cnt
+            except Exception:
+                pass
+    return {
+        "target": target,
+        "running": bool(procs),
+        "pids": pids,
+        "exe": str(exe_path),
+        "exe_exists": exe_path.is_file(),
+        "listening_ports": ports,
+        "webapi_online": webapi_online,
+        "base": base,
+        "project": project_name,
+        "work_state": work_state,
+        "components_count": components_count,
+        "pending_persist": pending_persist,
+    }
+
+
+def host_state(cfg: RuntimeConfig, *, target: str = "mvp", url: str | None = None) -> CommandResult:
+    """Aggregate host process, port, WebApi, active project, work state, and pending persist summary."""
+    data = _collect_host_state(cfg, target=target, url=url)
+    text = (
+        f"{target}: running={data['running']} project={data['project']} "
+        f"state={data['work_state']} webapi={data['webapi_online']}"
+    )
+    return CommandResult(data=data, text=text)
+
+
 def host_start(
     cfg: RuntimeConfig,
     *,
@@ -124,6 +185,8 @@ def host_start(
         window_mode=window_mode,
         dry_run=dry_run,
     )
+    if not dry_run:
+        data["host_state"] = _collect_host_state(cfg, target=target)
     return CommandResult(data=data, text=f"{target} start: {data}")
 
 
@@ -134,10 +197,25 @@ def host_stop(
     save: bool | None = None,
     force: bool = False,
     timeout: float = 8.0,
+    no_persist: bool = False,
+    project: str | None = None,
+    url: str | None = None,
 ) -> CommandResult:
     from .. import win_ui
+    from . import runtime as rt_dom
+
+    active_proj = project
+    if not active_proj and not no_persist and target == "mvp":
+        pre_state = _collect_host_state(cfg, target=target, url=url)
+        if pre_state.get("project"):
+            active_proj = str(pre_state["project"])
 
     data = win_ui.stop_host(cfg, target=target, save=save, force=force, timeout=timeout)
+    if data.get("stopped") and not no_persist and save is not True and active_proj:
+        persisted = rt_dom.apply_pending_persist(cfg, active_proj)
+        if persisted:
+            data["persisted_plan"] = persisted
+    data["host_state"] = _collect_host_state(cfg, target=target, url=url)
     return CommandResult(data=data, text=f"{target} stop: {data}")
 
 
