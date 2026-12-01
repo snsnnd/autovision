@@ -12,13 +12,13 @@ Always invoke `python -m vision_cli <domain> <action> --json`. Offline writes pr
 - `algo list|info|add` — Discover built-in MVP vision algorithms from `Com_dll/*.dll` + `.ui` schemas (`--lib`, `--category`), inspect inputs/links/outputs, and attach to detectors.
 - `diagnose <project>` — 4-stage health check (`capture` -> `process` -> `aggregate` -> `output`), monitoring probes, and GBK error log triage.
 - `catalog list|show` — Inspect all component types, DLL ownership, and donor templates.
-- `project list|new|info|validate|resources|sync|diff` — Manage and compare MVP project XMLs.
+- `project list|new|info|validate|resources|sync|diff|backup|restore|rename|delete` — Manage and compare MVP project XMLs (`--apply` creates automatic backups and returns `effect_tier`).
 - `comp list|info|add|del|move|get|set|link` — Edit top-level components and `<LinkAttr>`.
 - `tool list|info|add|del|move|set` — Edit detector tool chains.
 - `route list|check|set|clear|slot-add` — Edit slot routes, multi-slot inputs, and orthogonal canvas lines.
-- `host status|verify|start|stop|logs|cfg` — Control `MVPlatform.exe` / `MVP_Console.exe` (supports `--window minimized|hidden`).
-- `attr list|info|get|set` — Live WebApi schema and verified attribute writes.
-- `snap <comp>` — Synchronized metric and image capture.
+- `host status|state|verify|start|stop|logs|cfg` — Control `MVPlatform.exe` / `MVP_Console.exe` (supports `--window minimized|hidden`, `host state` summary, and auto-persist on `host stop`).
+- `attr list|info|get|set|cmd` — Live WebApi schema, verified attribute writes (`--persist` queues XML writeback), and `execute-cmd-json` (`attr cmd`).
+- `snap <comp>` — Synchronized metric and image capture with tiered `frame_identity` (`native_verified` / `capture_window_stable` / `counter_jump` / `cached_read`) and automatic empty-image GBK log diagnostics.
 - `skill list|show|context` — Load Level-2 topic guides or live environment snapshot.
 
 ## Progressive Disclosure (Load Only What You Need)

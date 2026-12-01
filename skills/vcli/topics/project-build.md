@@ -14,7 +14,13 @@
   `python -m vision_cli route slot-add <project> <检测结果综合-N> --from-slot 检测结果接收槽位0 --as 检测结果接收槽位1 --apply --json`
 - This automatically updates `输入槽位个数`.
 
-## 3. One-Transaction Sync & Diff
+## 3. One-Transaction Sync, Effect Tiers & Lifecycle
 - Prefer `project sync <project> --plan <plan.json> --apply --json` (or `ProjectBuilder` in `harness`) so layout, orthogonal wires, tools, and strict validation run atomically.
+- Always check `data.applied === true` and `data.effect_tier` (`previewed` vs `applied_to_disk`).
+- Safe lifecycle management (`--apply` checks holder processes and automatically creates backups):
+  - `python -m vision_cli project backup <proj> --apply --json`
+  - `python -m vision_cli project restore <proj> --from-backup <dir> --apply --json`
+  - `python -m vision_cli project rename <old> <new> --apply --json`
+  - `python -m vision_cli project delete <proj> --apply --json`
 - Compare against a target reference project via:
   `python -m vision_cli project diff <proj_a> <proj_b> --json`
