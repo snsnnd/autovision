@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-HARNESS_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if getattr(sys, "frozen", False):
+    HARNESS_ROOT = Path(sys.executable).resolve().parent
+    ASSET_ROOT = Path(getattr(sys, "_MEIPASS", HARNESS_ROOT)).resolve()
+else:
+    HARNESS_ROOT = _REPO_ROOT
+    ASSET_ROOT = _REPO_ROOT
 DEFAULT_BIN_DIR = Path(r"D:\vision_work\bin_win64")
 
 
@@ -82,6 +89,19 @@ class RuntimeConfig:
             return candidate.resolve()
         stem = candidate.stem if candidate.suffix.lower() == ".xml" else raw
         return (self.project_dir / f"{stem}.xml").resolve()
+
+    def resolve_template_project_file(self, name_or_path: str | Path) -> Path:
+        """Resolve a donor/template project XML, falling back to ``<bin_dir>/Project`` when isolated."""
+        primary = self.resolve_project_file(name_or_path)
+        if primary.is_file():
+            return primary
+        raw = str(name_or_path).strip()
+        if raw and not Path(raw).is_absolute() and not any(sep in raw for sep in ("/", "\\")):
+            stem = Path(raw).stem if Path(raw).suffix.lower() == ".xml" else raw
+            fallback = (self.bin_dir / "Project" / f"{stem}.xml").resolve()
+            if fallback.is_file():
+                return fallback
+        return primary
 
 
 def _read_config_file(path: Path) -> dict[str, str]:

@@ -4,7 +4,7 @@
 
 ```text
 comp list <project>
-comp info <project> <comp>
+comp info <project> <comp> [--compact]
 comp add <project> <type> [--from-project ...]
 comp del <project> <comp>
 comp move <project> <comp> [--rect ...]
@@ -16,7 +16,8 @@ comp link <project> <component.property> [source|--clear]
 职责：
 
 - 顶层组件实例读取和编辑；
-- 组件属性读写；
+- 组件属性读写（写入 `<Val>`/`<LinkAttr>` 自动转义 `& < >`，读取时自动还原）；
+- 对配置了 `.c` 源文件的脚本组件，静态提取 `main()` 中的 `ADD_ATTR*`、只读属性与初值到 `script_attributes`；
 - 画布位置；
 - LinkAttr；
 - 组件工厂和实例关系。
@@ -27,9 +28,9 @@ comp link <project> <component.property> [source|--clear]
 
 ```text
 tool list <project> [detector]
-tool info <project> <tool>
+tool info <project> <tool> [--compact]
 tool add <project> <detector> <type>
-tool del <project> <detector> <tool>
+tool del <project> <detector> <tool> [--keep-component]
 tool move <project> <detector> <tool> <pos>
 tool set <project> <component.property=value> [...]
 ```
@@ -37,7 +38,7 @@ tool set <project> <component.property=value> [...]
 工具不是画布顶层节点，而是检测器的图像处理对象。添加工具时通常需要：
 
 ```text
-从模板工程复制工具实例
+从模板工程复制工具实例（跨工程克隆 C语言脚本对象 时自动将 ROI 重置为检测器接收槽尺寸、清空供体源码/路径并将 输出图像 默认切换为 图像处理结果）
 → 加入检测器工具列表
 → 设置真实属性
 → 校验库和工具引用
@@ -49,11 +50,14 @@ tool set <project> <component.property=value> [...]
 
 ```text
 route list <project>
+route trace <project> [--target <comp>]
 route check <project>
 route set <project> <source> <targets...>
 route clear <project> <source>
 route slot-add <project> <component>
 ```
+
+(`route trace` 沿槽位连接线反向追踪算子/检测器的上游相机或图像源组件，发现多候选源时不盲猜并显式返回 `ambiguous`。)
 
 一条连接有三层数据必须同步：
 
@@ -63,7 +67,7 @@ route slot-add <project> <component>
 3. 槽位连接线 工厂的 创建的组件列表
 ```
 
-`--line` 表示同时生成画布线；`--points` 必须是合法正交点序列。
+`--line` 表示同时生成画布线（工程缺少 `槽位连接线` 工厂块时自动从目录模板引入）；`--points` 格式为 `n,(x1,y1),(x2,y2),...`（省略 `--points` 时若发送/接收组件按左向右排布会自动生成正交点序列）。
 
 常用槽位类型：
 

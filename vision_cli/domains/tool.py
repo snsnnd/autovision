@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .. import catalog
 from ..config import RuntimeConfig
 from ..envelope import CommandResult
 from ..errors import UsageError
@@ -26,10 +27,10 @@ def tool_list(cfg: RuntimeConfig, project: str, detector: str | None = None) -> 
     return CommandResult(data={"project": path.stem, "detectors": rows}, text="\n".join(lines))
 
 
-def tool_info(cfg: RuntimeConfig, project: str, tool: str) -> CommandResult:
+def tool_info(cfg: RuntimeConfig, project: str, tool: str, *, compact: bool = False) -> CommandResult:
     from .comp import comp_info
 
-    return comp_info(cfg, project, tool)
+    return comp_info(cfg, project, tool, compact=compact)
 
 
 def tool_add(
@@ -44,7 +45,15 @@ def tool_add(
     apply: bool = False,
 ) -> CommandResult:
     doc = xs.ProjectDocument.open(cfg.resolve_project_file(project))
-    src_text = xs.read_text(cfg.resolve_project_file(from_project)) if from_project else None
+    if not from_project and tool_type not in xs.top_component_map(doc.text):
+        try:
+            templates = catalog.show_type(cfg, tool_type).get("templates") or []
+        except UsageError:
+            templates = []
+        if templates:
+            from_project = templates[0]["project"]
+            from_instance = from_instance or templates[0]["instance"]
+    src_text = xs.read_text(cfg.resolve_template_project_file(from_project)) if from_project else None
     new_tool = doc.add_tool(
         detector,
         tool_type,

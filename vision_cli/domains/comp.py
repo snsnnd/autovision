@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .. import catalog
 from ..config import RuntimeConfig
 from ..envelope import CommandResult
 from ..errors import UsageError
@@ -28,7 +29,9 @@ def comp_list(cfg: RuntimeConfig, project: str) -> CommandResult:
     return CommandResult(data={"project": path.stem, "components": rows}, text="\n".join(lines))
 
 
-def comp_info(cfg: RuntimeConfig, project: str, comp: str) -> CommandResult:
+def comp_info(cfg: RuntimeConfig, project: str, comp: str, *, compact: bool = False) -> CommandResult:
+    from . import script as script_dom
+
     path = cfg.resolve_project_file(project)
     text = xs.read_text(path)
     comps = xs.top_component_map(text)
@@ -40,12 +43,38 @@ def comp_info(cfg: RuntimeConfig, project: str, comp: str) -> CommandResult:
         {"name": sn, "props": [{"name": k, "value": v} for k, v in xs.props_of(xs.own_text(sb))]}
         for sn, sb in xs.child_blocks(blk)
     ]
+
+    script_file = next((p["value"].strip() for p in props if p["name"] == "组件源代码文件" and p["value"].strip()), "")
+    script_attrs: list[dict[str, Any]] = []
+    if script_file and script_file.lower().endswith(".c"):
+        try:
+            spath = script_dom._resolve_script_path(cfg, script_file, project=path.stem)
+            script_attrs = script_dom.extract_c_script_attrs(spath)
+        except UsageError:
+            script_attrs = []
+
+    shown_props = [p for p in props if p["value"] not in ("", "未描述", "false")] if compact else props
     lines = [f"组件: {comp}"]
-    lines.extend(f"  {p['name']} = {p['value']}" for p in props)
-    for slot in slots:
-        lines.append(f"  [槽位] {slot['name']}")
-        lines.extend(f"    {p['name']} = {p['value']}" for p in slot["props"])
-    return CommandResult(data={"component": comp, "props": props, "slots": slots}, text="\n".join(lines))
+    lines.extend(f"  {p['name']} = {p['value']}" for p in shown_props)
+    if script_attrs:
+        lines.append("  [脚本注册属性]")
+        lines.extend(
+            f"    {sa['name']} ({sa['type']}, {sa['group'] or '-'}) default={sa['default']}"
+            for sa in script_attrs
+        )
+    if not compact:
+        for slot in slots:
+            lines.append(f"  [槽位] {slot['name']}")
+            lines.extend(f"    {p['name']} = {p['value']}" for p in slot["props"])
+
+    out_data: dict[str, Any] = {
+        "component": comp,
+        "props": shown_props,
+        "slots": [] if compact else slots,
+    }
+    if script_attrs:
+        out_data["script_attributes"] = script_attrs
+    return CommandResult(data=out_data, text="\n".join(lines))
 
 
 def comp_add(
@@ -57,10 +86,29 @@ def comp_add(
     from_project: str | None = None,
     from_instance: str | None = None,
     canvas: bool | None = None,
+    blank: bool = False,
     apply: bool = False,
 ) -> CommandResult:
     doc = xs.ProjectDocument.open(cfg.resolve_project_file(project))
-    src_text = xs.read_text(cfg.resolve_project_file(from_project)) if from_project else None
+    if blank:
+        # No donor project/template is available on a clean minimal runtime:
+        # build the built-in minimal factory + instance pair in pure Python.
+        from .. import component_templates as ct
+
+        src_text = ct.template_text(comp_type)
+        from_project = None
+        if comp_type == ct.BLOB_TYPE and canvas is None:
+            canvas = False
+    else:
+        if not from_project and comp_type not in xs.top_component_map(doc.text):
+            try:
+                templates = catalog.show_type(cfg, comp_type).get("templates") or []
+            except UsageError:
+                templates = []
+            if templates:
+                from_project = templates[0]["project"]
+                from_instance = from_instance or templates[0]["instance"]
+        src_text = xs.read_text(cfg.resolve_template_project_file(from_project)) if from_project else None
     new_name = doc.add_component(
         comp_type,
         as_name=as_name,

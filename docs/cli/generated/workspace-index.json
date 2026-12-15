@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "domain": "workspace",
+  "commands": [
+    {
+      "action": "plan",
+      "operation": "workspace.plan",
+      "read_only": true,
+      "supports_apply": false
+    },
+    {
+      "action": "create",
+      "operation": "workspace.create",
+      "read_only": false,
+      "supports_apply": true
+    },
+    {
+      "action": "verify",
+      "operation": "workspace.verify",
+      "read_only": true,
+      "supports_apply": false
+    },
+    {
+      "action": "status",
+      "operation": "workspace.status",
+      "read_only": true,
+      "supports_apply": false
+    }
+  ],
+  "categories": [
+    "project",
+    "dependencies",
+    "machine_config",
+    "evidence",
+    "unknown"
+  ],
+  "default_categories": [
+    "project",
+    "dependencies",
+    "machine_config"
+  ]
+}

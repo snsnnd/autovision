@@ -24,10 +24,29 @@ vcli <domain> <action> [options]
 
 ```text
 --json
+--min-json
+--quiet
+--fields <a.b,c>
+--profile human|agent
 --bin-dir <dir>
 --project-dir <dir>
 --state-dir <dir>
+--via-daemon
+--local
+--transport auto|native|http
+--execution auto|direct|daemon
+--runtime-target auto|host|sandbox
 ```
+
+运行时路由由三个正交维度组成：
+
+```text
+transport：native（18066/bridge）或 http（WebApi 兼容）
+execution：direct（当前进程）或 daemon（常驻 session）
+target：host（真实宿主）或 sandbox（隔离无头内核）
+```
+
+兼容映射：`--local` 等价于 `--execution direct`；`--via-daemon` 等价于 `--execution daemon`。同时给出冲突的显式值属于 UsageError。显式请求 native/daemon/sandbox 时不允许被 HTTP 适配器静默接管；运行时发现结果与错误会携带 `requested/actual/fallback/fallback_reason` 路由证据（`RuntimeBase.evidence["routing"]` 或错误 `details["routing"]`）。不是所有命令都把路由证据复制到顶层 `data`，自动化应优先检查具体命令输出的 `transport`/`source` 字段和错误 `details`。
 
 配置优先级：
 
@@ -55,6 +74,22 @@ evidence_dir
 jobs_dir
 ```
 
+### 输出档案（profile / quiet / fields）
+
+全局输出开关由 `vision_cli/cli.py -> _output_settings()` 统一解析，子命令无需重复实现：
+
+- `--quiet`：仅抑制**成功**时的 stdout；失败时仍输出正常 JSON（文本走 stderr）并保留非零退出码。
+- `--fields a.b,c`：只投影 `data` 中的点路径字段，自动隐含 `--json`（因此文本输出不适用）。
+  - 数字段索引列表，例如 `projects.0.name`（选中的索引按顺序压缩为数组）；负索引从末尾计数，例如 `projects.-1.name` 选最后一个元素，仍保持 `{"projects":[{"name":...}]}` 形状。
+  - `[*]` 通配符对列表每个元素投影：`projects[*].name` 返回扁平标量列表 `{"projects":["a","b"]}`，`projects[*]` 返回整项；多个通配路径按索引合并，例如 `projects[*].name,projects[*].size` -> `{"projects":[{"name":"a","size":1},...]}`。
+  - 通配符支持嵌套（如 `groups[*].items[0].name`）；缺失路径、越界索引、以及作用在非列表上的通配符直接省略，不报错。
+  - 信封键 `ok`/`returncode`/`operation`/`phase`/`error` 始终保留；`--min-json` 的递归空字段裁剪在投影之后执行。
+- `--profile human|agent`：默认取环境变量 `VCLI_PROFILE`，否则为 `human`。
+  - `human`：完全保持既有行为。
+  - `agent`：隐含 `--json` + `--min-json`；普通查询（`list`/`info`/`stats` 等）仍然返回数据；只有显式集合 `QUIET_CHECK_OPERATIONS` 中的 check/validation 命令（`project.validate`、`project.acceptance`、`project.resources`、`route.check`、`host.verify`、`doctor`、`diagnose`、`flow.validate`、`workspace.verify`、`buffer.baseline_run`、`watch.scan`）成功时静默；修改命令仍输出单行 min-json 回执，使 `applied`/`effect_tier`/`persisted_to_disk` 可见。`flow.run` 不整体静默，而是自动附加 `problems_only=True` 以精简问题输出；`diagnose` 自动附加 `errors_only=True`。静默集合是显式白名单，不按操作名或 `mutating` 推断。
+
+判断命令是否成功必须同时检查 `returncode`，判断修改是否生效必须检查 `data.applied`/`data.effect_tier`：`ok=true` 只表示命令执行完成，不代表改动已落盘或写入宿主。
+
 ## 3. JSON 输出契约
 
 所有命令处理器返回 `CommandResult`：
@@ -70,7 +105,11 @@ CommandResult(
 )
 ```
 
-实现：`vision_cli/envelope.py -> CommandResult` / `run_command()`。
+实现：`vision_cli/envelope.py -> CommandResult` / `run_command()` / `read_stdin_text()`。
+
+- `--min-json`：自动隐含 `--json`，以无缩进单行 `separators=(",", ":")` 输出，并递归剔除 `data` 内值为 `null`、`""`、`[]`、`{}` 的冗余空字段（严格保留 `false`/`0` 与顶层 6 个信封键）。
+- **Stdin 管道（规避 Windows PowerShell 5.1 引号转义）**：`project blueprint-apply --spec -`（或 `--spec-json -`）、`project sync --plan -`、`script write --from-stdin`（或 `--from-file -`）、`attr cmd -`、`flow run --spec -` 均支持从标准输入读取 UTF-8 载荷，并透明支持通过常驻 `daemon` 转发。
+- **全局使用审计（`history`）**：每次 CLI 执行（含本地、常驻 `daemon` RPC 与 `flow run` 内部子步骤）自动向 `<state_dir>/history/events.jsonl` 追加一行紧凑审计事件（含 `trace_id`、`op`、`project`、`mutating`、`effect_tier`、`duration_ms`、`output_bytes`；设 `VCLI_DISABLE_HISTORY=1` 可临时关闭）。通过 `history list|show|stats|clear` 查询与清理，`onboard --lite` 会带出最近变更与最近错误摘要实现跨会话记忆接续。
 
 `--json` 输出：
 
@@ -92,9 +131,13 @@ ok
 returncode
 operation
 phase
+code        （标准错误码，如 VALIDATION_ERROR / NATIVE_SHAPE_UNSUPPORTED / bridge_timeout）
 data
 error
 partial
+transport   （可选：native_18066 / native_worker / http_webapi）
+source      （可选：错误来源）
+retryable   （可选：bool）
 ```
 
 实现：`vision_cli/envelope.py -> emit_json()` / `run_command()`。
@@ -107,7 +150,7 @@ partial
 | `UsageError` | 2 | parse | 参数、工程名或计划格式错误 |
 | `ConflictError` | 3 | conflict | 工程被宿主占用或发生外部修改 |
 | `ValidationError` | 4 | validation | XML、资源、Schema、读回或快照校验失败 |
-| `RuntimeFailure` | 5 | runtime | WebApi、宿主、文件系统或 OS 失败 |
+| `RuntimeFailure` | 5 | runtime | 原生内核、WebApi、宿主、文件系统或 OS 失败 |
 | 中断 | 130 | cancelled | 用户中断 |
 
 定义：`vision_cli/errors.py`。
@@ -121,6 +164,7 @@ partial
 ```text
 doctor
 project list/info/validate/resources/diff
+workspace plan/verify/status
 comp list/info/get
 tool list/info
 route list/check
@@ -153,6 +197,8 @@ python -m vision_cli comp set demo "组件-3.属性=值" --apply --json
 - `effect_tier="applied_to_host_runtime"`（`persisted_to_xml=false`）：`attr set` 已通过 WebApi 写入宿主内存并读回一致，但未写回 XML。
 - `effect_tier="applied_to_host_runtime_queued_persist"`（`persist_queued=true`）：`attr set --persist` 已写入宿主内存并排入待持久化计划，将在 `host stop` 时自动落盘。
 
+`workspace create` 同样默认 preview，仅 `create --apply` 才从 split 源或 inventory 物化；同内容幂等保留，不同内容拒绝覆盖。`workspace verify/status` 是只读检查，其 `applied=false` 表示本次未写入，不代表工作区从未创建。具体字段、核心接口与无 Hub / host activate 边界见 [workspace.md](workspace.md)。
+
 ```json
 "data": {
   "applied": true
@@ -177,7 +223,15 @@ Schema 预检
 → 值比较
 ```
 
-## 6. 兼容规则
+## 6. 被动运行时采样报告
+
+`attr sample` 只读且不接管宿主生命周期。位置参数接受任意 `组件.属性`；`--sync-counter` 可显式指定同步计数器，显式配置优先于自动发现。未指定同步参数时，CLI 优先寻找图像源/相机组件自己的帧计数器，排除 `检测结果综合-*` 等结果聚合计数器；只有找不到图像源计数器时才降级为轮询观察。`--warmup-frames` 的行只进入 `discarded_frames`，不会参与统计。
+
+数值属性的 `summary.numeric[key]` 保留 `count/min/max/mean/sd`，并新增近似最近秩算法的 `p95`；非数值属性仍使用 `summary.categorical[key]` 统计频次。同步计数器可产生 `counter_gap`、`counter_reset` 和 `synchronization` 质量信息。没有可用同步计数器时，结果必须标记为轮询观察，不能宣称一帧一条。
+
+`--save-report` 写完整 JSON 证据，`--save-csv` 写保留帧宽表，`--report-dir` 同时生成两者。保存文件的完整逐帧数据不受 `--compact` 影响；`--compact` 只影响 stdout 的 `data`。
+
+## 7. 兼容规则
 
 - 中文输出必须保持 UTF-8；重定向输出由 `configure_streams()` 处理。
 - JSON 字段新增应向后兼容；不要随意改名或改变已有字段类型。

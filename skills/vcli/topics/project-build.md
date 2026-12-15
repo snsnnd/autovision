@@ -14,9 +14,14 @@
   `python -m vision_cli route slot-add <project> <检测结果综合-N> --from-slot 检测结果接收槽位0 --as 检测结果接收槽位1 --apply --json`
 - This automatically updates `输入槽位个数`.
 
-## 3. One-Transaction Sync, Effect Tiers & Lifecycle
-- Prefer `project sync <project> --plan <plan.json> --apply --json` (or `ProjectBuilder` in `harness`) so layout, orthogonal wires, tools, and strict validation run atomically.
+## 3. One-Transaction Sync, Declarative Blueprints, Effect Tiers & Lifecycle
+- Prefer `project blueprint-apply --spec <bp.json> --apply --json` (computes DAG canvas layout, orthogonal wires, slot expansion, and validates in one transaction) or `project blueprint-export <proj> --json` to reverse-engineer an existing XML into a concise blueprint JSON.
+- Lower-level plan execution: `project sync <project> --plan <plan.json> --apply --json`.
+- `route set ... --line` auto-computes orthogonal coordinates when source/target rects are laid out left-to-right and `--points` is omitted (explicit `--points` format: `"n,(x1,y1),(x2,y2),..."`).
+- `tool del <project> <detector> <tool> --apply --json` cleans display tool refs and purges the orphan tool node by default (pass `--keep-component` to retain the XML node).
 - Always check `data.applied === true` and `data.effect_tier` (`previewed` vs `applied_to_disk`).
+- `project validate --strict --with-resources` now also reports `companion` (missing `.c`/`.mem`/`.ui` references) and `readiness.companion`; `project acceptance` remains the read-only deployability gate.
+- Offline writes (`ProjectDocument.commit`, restore/rename/delete) take a cross-process lock in the user-level `~/.vision_cli/.locks/` directory (independent of `--state-dir`, so two CLIs writing the same project still exclude each other); lock contention returns `ConflictError` instead of racing another CLI.
 - Safe lifecycle management (`--apply` checks holder processes and automatically creates backups):
   - `python -m vision_cli project backup <proj> --apply --json`
   - `python -m vision_cli project restore <proj> --from-backup <dir> --apply --json`

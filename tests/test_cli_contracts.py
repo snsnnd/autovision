@@ -12,6 +12,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -55,6 +56,7 @@ class _StubState:
         self.bump_schedule: list[int] = []
         self.empty_image = False
         self.log_on_empty_image: Path | None = None
+        self.strict_missing_404 = False
         self.cmd_result = json.dumps({"status": "ok", "code": 42})
 
 
@@ -93,6 +95,9 @@ def _start_stub_server(state: _StubState):
                             state.attrs["检测结果综合-4.检测总数"] = str(int(state.attrs["检测结果综合-4.检测总数"]) + delta)
                     elif state.bump_on_get:
                         state.attrs["检测结果综合-4.检测总数"] = str(int(state.attrs["检测结果综合-4.检测总数"]) + 1)
+                if state.strict_missing_404 and any(n not in state.attrs for n in names):
+                    self._send(404, b"Attribute not found")
+                    return
                 vals = [state.attrs.get(n) for n in names]
                 self._send(200, json.dumps({"attrNames": names, "attrVals": vals}).encode("utf-8"))
             elif route == "set-attributes":
@@ -178,6 +183,38 @@ class XmlStoreContractTests(unittest.TestCase):
             self.assertTrue(res["applied"])
             self.assertIn("<LinkAttr>组件管理器.当前时间</LinkAttr>", xs.read_text(p))
 
+    def test_xml_escaping_roundtrip_and_strict_syntax_check(self) -> None:
+        import xml.etree.ElementTree as ET
+        from vision_cli.domains import project as proj_dom
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "esc.xml"
+            xs.ProjectDocument.blank(p).commit(apply=True, backup_root=Path(tmp) / "bak")
+            doc = xs.ProjectDocument.open(p)
+            doc.set_component_prop("组件管理器", "用户注释", "A < B & C > D")
+            res = doc.commit(apply=True, backup_root=Path(tmp) / "bak", strict=True)
+            self.assertTrue(res["validation"]["ok"])
+            self.assertTrue(res["validation"]["stats"]["syntax_valid"])
+
+            raw_text = xs.read_text(p)
+            self.assertIn("<Val>A &lt; B &amp; C &gt; D</Val>", raw_text)
+            ET.fromstring(f"<Root>{raw_text}</Root>")
+            mgr = xs.top_component_map(raw_text)["组件管理器"]
+            self.assertEqual(xs.get_prop(mgr, "用户注释"), "A < B & C > D")
+
+            # Raw unescaped '<' or '&' must fail validate_text --strict
+            corrupted = raw_text.replace("A &lt; B &amp; C &gt; D", "A < B & C")
+            bad_rep = xs.validate_text(xs.recalc_verify_len(corrupted), strict=True)
+            self.assertFalse(bad_rep.ok)
+            self.assertFalse(bad_rep.stats["syntax_valid"])
+
+            cfg = RuntimeConfig.load(bin_dir=Path(tmp) / "no_bin", project_dir=Path(tmp), state_dir=tmp)
+            val = proj_dom.project_validate(cfg, "esc", strict=True)
+            self.assertTrue(val.data["syntax_valid"])
+            self.assertTrue(val.data["mvp_structure_valid"])
+            self.assertFalse(val.data["runtime_ready"])
+            self.assertFalse(val.data["ready_for_deploy"])
+
 
 class CliEnvelopeTests(unittest.TestCase):
     def test_json_parse_error_emits_single_json_object(self) -> None:
@@ -186,6 +223,8 @@ class CliEnvelopeTests(unittest.TestCase):
             cwd=str(HARNESS_ROOT),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 2)
         payload = json.loads(proc.stdout)
@@ -320,6 +359,147 @@ class HostClientAndRuntimeTests(unittest.TestCase):
                 # execute-cmd-json double JSON decoding
                 cmd_out = rt_dom.attr_cmd(cfg, '{"cmd":"test"}', url=base)
                 self.assertEqual(cmd_out.data["result"], {"status": "ok", "code": 42})
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_attr_get_partial_and_sample_and_snap_duplicates_compact(self) -> None:
+        state = _StubState()
+        state.strict_missing_404 = True
+        server = _start_stub_server(state)
+        port = server.server_address[1]
+        base = f"http://127.0.0.1:{port}/mvp/"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg = RuntimeConfig.load(bin_dir=tmp, project_dir=tmp, state_dir=tmp)
+                part = rt_dom.attr_get(
+                    cfg,
+                    ["组件管理器.当前工程名称", "图像检测器-3.不存在属性", "颜色统计工具-5.实际均值"],
+                    partial=True,
+                    compact=True,
+                    url=base,
+                )
+                self.assertTrue(part.partial)
+                self.assertEqual(part.data["missing"], ["图像检测器-3.不存在属性"])
+                self.assertEqual(part.data["values"]["组件管理器.当前工程名称"], "stub_proj")
+                self.assertEqual(part.data["values"]["颜色统计工具-5.实际均值"], "180;")
+
+                # Duplicate attrNames in get-component-info tolerated by snap & compact attr_info
+                state.info_payload["attrNames"].append("实际均值")
+                state.info_payload["attrVals"].append("180;")
+                state.info_payload["attrTypes"].append(3)
+                state.info_payload["attrRanges"].append("")
+                out_img = Path(tmp) / "dup_snap.jpg"
+                from vision_cli import cli
+
+                rc = cli.main(
+                    [
+                        "snap",
+                        "--comp",
+                        "颜色统计工具-5",
+                        "--out",
+                        str(out_img),
+                        "--compact",
+                        "--url",
+                        base,
+                        "--bin-dir",
+                        tmp,
+                        "--project-dir",
+                        tmp,
+                        "--state-dir",
+                        tmp,
+                        "--no-elevate",
+                        "--json",
+                    ]
+                )
+                self.assertEqual(rc, 0)
+                self.assertTrue(out_img.is_file())
+
+                # Multi-frame attr sample deduplicates counter ticks & computes numeric summary
+                state.attrs["颜色统计工具-5.均值数字"] = "22.8"
+                state.bump_schedule = [0, 1, 0, 1, 1]
+                samp = rt_dom.attr_sample(
+                    cfg,
+                    ["颜色统计工具-5.均值数字", "组件管理器.工作状态"],
+                    frames=3,
+                    sync_comp="检测结果综合-4",
+                    interval=0.05,
+                    timeout=3.0,
+                    compact=True,
+                    url=base,
+                )
+                self.assertEqual(samp.data["frames_collected"], 3)
+                self.assertNotIn("frames", samp.data)
+                self.assertEqual(samp.data["summary"]["numeric"]["颜色统计工具-5.均值数字"]["mean"], 22.8)
+                self.assertEqual(samp.data["summary"]["categorical"]["组件管理器.工作状态"], {"正在运行": 3})
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_image_source_counter_auto_discovery_excludes_aggregate(self) -> None:
+        with patch.object(rt_dom.hc, "get_components", return_value=["检测结果综合-4", "虚拟相机设备-1"]), patch.object(
+            rt_dom.hc,
+            "get_component_info",
+            side_effect=lambda _base, component, **_kwargs: {
+                "attributes": [{"name": "发送帧数" if component == "虚拟相机设备-1" else "检测总数"}]
+            },
+        ):
+            discovered = rt_dom.discover_image_source_counter("http://stub/mvp/")
+        self.assertEqual(discovered["key"], "虚拟相机设备-1.发送帧数")
+        self.assertEqual(discovered["mode"], "image_source_auto")
+
+    def test_image_source_counter_auto_discovery_falls_back_without_source(self) -> None:
+        with patch.object(rt_dom.hc, "get_components", return_value=["检测结果综合-4"]), patch.object(
+            rt_dom.hc, "get_component_info"
+        ) as info:
+            discovered = rt_dom.discover_image_source_counter("http://stub/mvp/")
+        self.assertIsNone(discovered["key"])
+        info.assert_not_called()
+
+    def test_image_source_counter_auto_discovery_does_not_guess_between_sources(self) -> None:
+        with patch.object(rt_dom.hc, "get_components", return_value=["相机-1", "相机-2"]), patch.object(
+            rt_dom.hc,
+            "get_component_info",
+            return_value={"attributes": [{"name": "发送帧数"}]},
+        ):
+            discovered = rt_dom.discover_image_source_counter("http://stub/mvp/")
+        self.assertIsNone(discovered["key"])
+        self.assertEqual(discovered["reason"], "ambiguous_multiple_image_sources")
+        self.assertEqual(discovered["candidates"], ["相机-1.发送帧数", "相机-2.发送帧数"])
+
+    def test_generic_attr_sample_reports_warmup_gaps_p95_and_csv(self) -> None:
+        state = _StubState()
+        state.attrs["颜色统计工具-5.均值数字"] = "22.8"
+        state.bump_schedule = [0, 2, 0, 1, 1, 1]
+        server = _start_stub_server(state)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg = RuntimeConfig.load(bin_dir=tmp, project_dir=tmp, state_dir=tmp)
+                base = f"http://127.0.0.1:{server.server_port}/mvp/"
+                json_path = Path(tmp) / "sample.json"
+                csv_path = Path(tmp) / "sample.csv"
+                result = rt_dom.attr_sample(
+                    cfg,
+                    ["颜色统计工具-5.均值数字", "组件管理器.工作状态"],
+                    frames=2,
+                    warmup_frames=1,
+                    sync_counter="检测结果综合-4.检测总数",
+                    interval=0.05,
+                    timeout=3.0,
+                    save_report=str(json_path),
+                    save_csv=str(csv_path),
+                    url=base,
+                )
+                self.assertEqual(result.data["frames_collected"], 2)
+                self.assertEqual(result.data["raw_frames_collected"], 3)
+                self.assertEqual(result.data["warmup_frames"], 1)
+                self.assertIn("p95", result.data["summary"]["numeric"]["颜色统计工具-5.均值数字"])
+                self.assertGreaterEqual(result.data["synchronization"]["counter_gap_total"], 1)
+                self.assertTrue(json_path.is_file())
+                self.assertTrue(csv_path.is_file())
+                payload = json.loads(json_path.read_text(encoding="utf-8"))
+                self.assertEqual(len(payload["discarded_frames"]), 1)
+                self.assertIn("颜色统计工具-5.均值数字", csv_path.read_text(encoding="utf-8-sig").splitlines()[0])
         finally:
             server.shutdown()
             server.server_close()

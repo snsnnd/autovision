@@ -36,7 +36,7 @@ def _run_cli(*args: str, bin_dir: Path, project_dir: Path, state_dir: Path) -> t
         str(state_dir),
         "--json",
     ]
-    proc = subprocess.run(cmd, cwd=str(HARNESS_ROOT), capture_output=True, text=True)
+    proc = subprocess.run(cmd, cwd=str(HARNESS_ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace")
     payload = json.loads(proc.stdout)
     return proc.returncode, payload
 
@@ -184,7 +184,24 @@ class AllCliSubcommandsTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertFalse(data["data"]["applied"])
 
-            # 7. host state & project backup / rename / restore / delete + effect_tier
+            # 7. host state & project backup / rename / restore / delete (including companion script dir) + global flags before subcommand
+            rc_pre, pre_list = _run_cli("host", "status", **kw)  # sanity helper check
+            self.assertEqual(rc_pre, 0)
+            pre_cmd = [
+                sys.executable, "-m", "vision_cli",
+                "--json", "--bin-dir", str(kw["bin_dir"]), "--project-dir", str(kw["project_dir"]), "--state-dir", str(kw["state_dir"]),
+                "project", "list",
+            ]
+            pre_proc = subprocess.run(pre_cmd, cwd=str(HARNESS_ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace")
+            self.assertEqual(pre_proc.returncode, 0, pre_proc.stdout + pre_proc.stderr)
+            pre_payload = json.loads(pre_proc.stdout)
+            self.assertTrue(pre_payload["ok"])
+            self.assertEqual(Path(pre_payload["data"]["project_dir"]).resolve(), proj_dir.resolve())
+
+            demo_scripts = proj_dir / "demo"
+            demo_scripts.mkdir()
+            (demo_scripts / "pin_extract.c").write_text("void main(){}\n", encoding="utf-8")
+
             rc, data = _run_cli("host", "state", **kw)
             self.assertEqual(rc, 0)
             self.assertIn("pending_persist", data["data"])
@@ -192,22 +209,31 @@ class AllCliSubcommandsTests(unittest.TestCase):
             rc, bak = _run_cli("project", "backup", "demo", "--apply", **kw)
             self.assertEqual(rc, 0, bak)
             self.assertEqual(bak["data"]["effect_tier"], "backed_up")
+            self.assertTrue(bak["data"]["script_dir_backed_up"])
             bak_dir = bak["data"]["backup_dir"]
+            self.assertTrue((Path(bak_dir) / "demo" / "pin_extract.c").is_file())
 
             rc, ren = _run_cli("project", "rename", "demo", "demo_ren", "--apply", **kw)
             self.assertEqual(rc, 0, ren)
             self.assertEqual(ren["data"]["effect_tier"], "applied_to_disk")
+            self.assertTrue(ren["data"]["moved_script_dir"])
             self.assertTrue((proj_dir / "demo_ren.xml").is_file())
+            self.assertTrue((proj_dir / "demo_ren" / "pin_extract.c").is_file())
             self.assertFalse((proj_dir / "demo.xml").exists())
+            self.assertFalse((proj_dir / "demo").exists())
 
             rc, rst = _run_cli("project", "restore", "demo", "--from-backup", bak_dir, "--apply", **kw)
             self.assertEqual(rc, 0, rst)
             self.assertTrue((proj_dir / "demo.xml").is_file())
+            self.assertTrue((proj_dir / "demo" / "pin_extract.c").is_file())
 
             rc, dlt = _run_cli("project", "delete", "demo_ren", "--apply", **kw)
             self.assertEqual(rc, 0, dlt)
+            self.assertTrue(dlt["data"]["deleted_script_dir"])
             self.assertFalse((proj_dir / "demo_ren.xml").exists())
+            self.assertFalse((proj_dir / "demo_ren").exists())
             self.assertTrue(Path(dlt["data"]["backup_dir"]).is_dir())
+            self.assertTrue((Path(dlt["data"]["backup_dir"]) / "demo_ren" / "pin_extract.c").is_file())
 
     def test_online_cli_subcommands_via_stub(self) -> None:
         real_cfg = RuntimeConfig.load()
@@ -229,6 +255,22 @@ class AllCliSubcommandsTests(unittest.TestCase):
                 rc, data = _run_cli("attr", "get", "颜色统计工具-5.实际均值", "--url", url, **kw)
                 self.assertEqual(rc, 0)
                 self.assertEqual(data["data"]["values"]["颜色统计工具-5.实际均值"], "180;")
+
+                state.attrs["颜色统计工具-5.均值数字"] = "22.8"
+                state.bump_schedule = [0, 1, 0, 1, 1]
+                report_json = root / "runtime_sample.json"
+                report_csv = root / "runtime_sample.csv"
+                rc, sample = _run_cli(
+                    "attr", "sample", "颜色统计工具-5.均值数字", "组件管理器.工作状态",
+                    "--frames", "2", "--warmup-frames", "1",
+                    "--sync-counter", "检测结果综合-4.检测总数",
+                    "--save-report", str(report_json), "--save-csv", str(report_csv),
+                    "--url", url, **kw,
+                )
+                self.assertEqual(rc, 0, sample)
+                self.assertIn("p95", sample["data"]["summary"]["numeric"]["颜色统计工具-5.均值数字"])
+                self.assertTrue(report_json.is_file())
+                self.assertTrue(report_csv.is_file())
 
                 rc, data = _run_cli("attr", "set", "颜色统计工具-5.区域位置=(1,1),(20,20)", "--strict", "--url", url, **kw)
                 self.assertEqual(rc, 0)

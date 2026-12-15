@@ -3,24 +3,91 @@
 from __future__ import annotations
 
 import argparse
-import io
 import contextlib
+import importlib
+import io
+import os
 import sys
-from typing import Callable
+import uuid
+from pathlib import Path
+from typing import Any, Callable
 
-from . import catalog, __version__
+from . import __version__, command_specs, command_registry, commands
 from .config import RuntimeConfig
-from .domains import algo as algo_dom
-from .domains import comp as comp_dom
-from .domains import diagnose as diag_dom
-from .domains import doctor as doctor_dom
-from .domains import host as host_dom
-from .domains import project as proj_dom
-from .domains import route as route_dom
-from .domains import runtime as rt_dom
-from .domains import skill as skill_dom
-from .domains import tool as tool_dom
 from .envelope import CommandResult, configure_streams, emit_json, run_command
+
+
+class _LazyModule:
+    """Import a heavy module on first attribute use (PEP 562 style proxy).
+
+    Command handlers and ``main`` reference these proxies only at runtime, so
+    ``--help``/``--version`` and unrelated commands no longer import catalog,
+    daemon, host, script or MVS modules.
+    """
+
+    __slots__ = ("_dotted", "_module")
+
+    def __init__(self, dotted: str) -> None:
+        self._dotted = dotted
+        self._module: Any = None
+
+    def _load(self) -> Any:
+        if self._module is None:
+            self._module = importlib.import_module(self._dotted, __package__)
+        return self._module
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._load(), name)
+
+
+catalog = _LazyModule(".catalog")
+daemon_mod = _LazyModule(".daemon")
+elevate = _LazyModule(".elevate")
+hs = _LazyModule(".history_store")
+algo_dom = _LazyModule(".domains.algo")
+buf_dom = _LazyModule(".domains.buffer")
+cam_dom = _LazyModule(".domains.cam")
+comm_dom = _LazyModule(".domains.comm")
+comp_dom = _LazyModule(".domains.comp")
+daemon_dom = _LazyModule(".domains.daemon")
+diag_dom = _LazyModule(".domains.diagnose")
+doc_dom = _LazyModule(".domains.doc")
+doctor_dom = _LazyModule(".domains.doctor")
+flow_dom = _LazyModule(".domains.flow")
+hist_dom = _LazyModule(".domains.history")
+host_dom = _LazyModule(".domains.host")
+hub_dom = _LazyModule(".domains.hub")
+memo_dom = _LazyModule(".domains.memo")
+onboard_dom = _LazyModule(".domains.onboard")
+proj_dom = _LazyModule(".domains.project")
+route_dom = _LazyModule(".domains.route")
+rt_dom = _LazyModule(".domains.runtime")
+script_dom = _LazyModule(".domains.script")
+skill_dom = _LazyModule(".domains.skill")
+state_dom = _LazyModule(".domains.state")
+tool_dom = _LazyModule(".domains.tool")
+ui_dom = _LazyModule(".domains.ui")
+upgrade_dom = _LazyModule(".domains.upgrade")
+env_dom = _LazyModule(".domains.env")
+experiment_dom = _LazyModule(".domains.experiment")
+
+# The exception class is tiny and is referenced in except clauses.
+from .elevate import ElevationRequiredError  # noqa: E402
+from .errors import CliError  # noqa: E402
+from .runtime_route import use_route  # noqa: E402
+
+
+
+def _json_object_arg(raw: str, label: str) -> dict:
+    from .errors import UsageError
+
+    try:
+        value = __import__("json").loads(raw)
+    except ValueError as exc:
+        raise UsageError(f"{label} 不是合法 JSON: {exc}") from exc
+    if not isinstance(value, dict):
+        raise UsageError(f"{label} 必须是 JSON 对象")
+    return value
 
 
 def _cfg_from_args(args: argparse.Namespace) -> RuntimeConfig:
@@ -31,13 +98,206 @@ def _cfg_from_args(args: argparse.Namespace) -> RuntimeConfig:
     )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--json", action="store_true", help="输出统一机器可读 JSON 信封")
-    common.add_argument("--bin-dir", help="覆盖 MVPlatform 运行目录（默认 D:\\vision_work\\bin_win64）")
-    common.add_argument("--project-dir", help="覆盖工程 XML 目录（默认 <bin-dir>\\Project）")
-    common.add_argument("--state-dir", help="覆盖备份/证据存储目录（默认 D:\\vision_work\\harness\\.state）")
+def _route_from_args(args: argparse.Namespace):
+    """Normalize --transport/--execution/--runtime-target and legacy aliases."""
+    from .runtime_route import normalize_route
 
+    return normalize_route(
+        transport=getattr(args, "transport", None),
+        execution=getattr(args, "execution", None),
+        target=getattr(args, "runtime_target", None),
+        local=bool(getattr(args, "local", False)),
+        via_daemon=bool(getattr(args, "via_daemon", False)),
+    )
+
+
+# Check/validation-style operations whose *successful* output is silent under
+# ``--profile agent``. Queries (list/info/stats) are deliberately excluded so
+# they still return data; mutating commands keep their minimal receipt.
+# ``flow.run`` is not listed: its compactness comes from ``--problems-only``.
+QUIET_CHECK_OPERATIONS = frozenset({
+    "project.validate",
+    "project.acceptance",
+    "project.resources",
+    "route.check",
+    "host.verify",
+    "doctor",
+    "diagnose",
+    "flow.validate",
+    "workspace.verify",
+    "buffer.baseline_run",
+    "watch.scan",
+})
+
+
+def _resolve_profile(value: str | None) -> str:
+    """Normalize ``--profile`` / ``VCLI_PROFILE``; unknown values fall back to human."""
+    return "agent" if str(value or "").strip().lower() == "agent" else "human"
+
+
+def _output_settings(
+    args: argparse.Namespace, operation: str
+) -> tuple[str, bool, bool, bool, str | None]:
+    """Derive (profile, as_json, compact_json, quiet, fields) once, centrally."""
+    profile = _resolve_profile(
+        getattr(args, "profile", None) or os.environ.get("VCLI_PROFILE", "human")
+    )
+    agent = profile == "agent"
+    fields = getattr(args, "fields", None)
+    compact_json = bool(getattr(args, "min_json", False)) or agent
+    as_json = bool(getattr(args, "json", False)) or bool(fields) or compact_json
+    quiet = bool(getattr(args, "quiet", False)) or (
+        agent and operation in QUIET_CHECK_OPERATIONS
+    )
+    return profile, as_json, compact_json, quiet, fields
+
+
+def _apply_agent_profile(
+    args: argparse.Namespace, operation: str, profile: str
+) -> list[str]:
+    """Inject agent-only per-command defaults; return extra argv for daemon dispatch."""
+    if profile != "agent":
+        return []
+    extra: list[str] = []
+    if operation == "flow.run":
+        setattr(args, "problems_only", True)
+        extra.append("--problems-only")
+    if operation == "diagnose" and hasattr(args, "errors_only"):
+        setattr(args, "errors_only", True)
+        extra.append("--errors-only")
+    return extra
+
+
+def _raw_profile(raw: list[str]) -> str:
+    for index, token in enumerate(raw):
+        if token == "--profile" and index + 1 < len(raw):
+            return _resolve_profile(raw[index + 1])
+        if token.startswith("--profile="):
+            return _resolve_profile(token.split("=", 1)[1])
+    return _resolve_profile(os.environ.get("VCLI_PROFILE", "human"))
+
+
+def _raw_has_flag(raw: list[str], flag: str) -> bool:
+    return any(token == flag or token.startswith(flag + "=") for token in raw)
+
+
+def _flow_operation_metadata() -> dict[str, dict[str, Any]]:
+    """Expose static command effects to Flow planning without importing handlers."""
+    out: dict[str, dict[str, Any]] = {}
+    for spec in command_registry.list_command_specs():
+        cap = spec.capability
+        required: list[str] = []
+        if cap.requires_host:
+            required.append("host")
+        if cap.requires_native:
+            required.append("native")
+        if cap.supports_sandbox:
+            required.append("sandbox")
+        out[spec.operation] = {
+            "mutating": spec.mutating,
+            "effect_tier": spec.effect_tier,
+            "required_capabilities": required,
+            "side_effects": list(spec.side_effects),
+            "supports_apply": spec.supports_apply,
+            "supports_rollback": spec.supports_rollback,
+            "cleanup": spec.action in {"stop", "rollback", "clear", "unpin", "gc"},
+        }
+    return out
+
+
+def _flow_parser_and_operations() -> tuple[argparse.ArgumentParser, dict[str, dict[str, Any]]]:
+    """Build an isolated parser view for static Flow validation/planning."""
+    return build_parser(), _flow_operation_metadata()
+
+
+def _run_flow_planning_action(args: argparse.Namespace, handler: Callable[..., CommandResult]) -> CommandResult:
+    parser, operations = _flow_parser_and_operations()
+    return handler(
+        _cfg_from_args(args),
+        parser=parser,
+        operations=operations,
+        spec_file=args.spec_file,
+        spec_json=args.spec_json,
+        name=args.name,
+        vars_list=args.vars,
+    )
+
+
+def _build_common_parser() -> argparse.ArgumentParser:
+    """Build the shared flags inherited by every domain/subcommand."""
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="输出统一机器可读 JSON 信封")
+    common.add_argument("--min-json", dest="min_json", action="store_true", default=argparse.SUPPRESS, help="输出极简无缩进单行 JSON 信封（自动隐含 --json 并省略空字段）")
+    common.add_argument("--quiet", action="store_true", default=argparse.SUPPRESS, help="成功时抑制标准输出（失败仍输出错误并保留退出码）")
+    common.add_argument("--fields", default=argparse.SUPPRESS, metavar="PATHS",
+                        help="逗号分隔的 data 点路径，仅投影这些字段（自动隐含 --json；缺失路径省略）")
+    common.add_argument("--profile", choices=["human", "agent"], default=argparse.SUPPRESS,
+                        help="全局输出档案：human（默认）或 agent（JSON+min-json，只读成功静默）；默认取 VCLI_PROFILE")
+    common.add_argument("--bin-dir", default=argparse.SUPPRESS, help="覆盖 MVPlatform 运行目录（默认 D:\\vision_work\\bin_win64）")
+    common.add_argument("--project-dir", default=argparse.SUPPRESS, help="覆盖工程 XML 目录（默认 <bin-dir>\\Project）")
+    common.add_argument("--state-dir", default=argparse.SUPPRESS, help="覆盖备份/证据存储目录（默认 D:\\vision_work\\harness\\.state）")
+    common.add_argument("--elevate", action="store_true", default=argparse.SUPPRESS, help="显式通过 Windows UAC 以管理员身份执行当前命令")
+    common.add_argument("--no-elevate", action="store_true", default=argparse.SUPPRESS, help="禁用自动 UAC 提权重试（遇到 WinError 740/5 直接报错）")
+    common.add_argument("--via-daemon", action="store_true", default=argparse.SUPPRESS, help="强制通过常驻 daemon 进程内 RPC 执行（若 daemon 未运行则报错）")
+    common.add_argument("--local", action="store_true", default=argparse.SUPPRESS, help="禁用自动 daemon 路由，强制在当前进程本地执行")
+    common.add_argument("--transport", choices=["auto", "native", "http"], default=argparse.SUPPRESS,
+                        help="运行时访问通道：auto（native 优先，HTTP 回退）、native（18066/bridge）、http（WebApi）")
+    common.add_argument("--execution", choices=["auto", "direct", "daemon"], default=argparse.SUPPRESS,
+                        help="执行位置：auto、direct（当前进程）或 daemon（常驻 session）")
+    common.add_argument("--runtime-target", dest="runtime_target", choices=["auto", "host", "sandbox"],
+                        default=argparse.SUPPRESS,
+                        help="操作目标：auto、host（真实宿主）或 sandbox（隔离无头内核）；避免与 host 的 --target 冲突")
+    common.add_argument("--automation-rules", dest="automation_rules", default=argparse.SUPPRESS,
+                        metavar="PATH", help="声明式自动跟随规则 JSON 文件（默认 <state-dir>/automation/rules.json）")
+    common.add_argument("--no-auto", dest="no_auto", action="store_true", default=argparse.SUPPRESS,
+                        help="禁用自动跟随规则（等同 VCLI_NO_AUTO=1）")
+    return common
+
+
+def _command_context() -> commands.CommandContext:
+    """Collect lazy domain proxies and shared helpers for command modules."""
+    return commands.CommandContext(
+        specs=command_specs,
+        cfg=_cfg_from_args,
+        json_object=_json_object_arg,
+        flow_planning=_run_flow_planning_action,
+        catalog_list=_catalog_list,
+        catalog_show=_catalog_show,
+        catalog_native_refresh=_catalog_native_refresh,
+        snap=_snap,
+        domains={
+            "doctor": doctor_dom,
+            "onboard": onboard_dom,
+            "algo": algo_dom,
+            "script": script_dom,
+            "skill": skill_dom,
+            "project": proj_dom,
+            "comp": comp_dom,
+            "tool": tool_dom,
+            "route": route_dom,
+            "host": host_dom,
+            "runtime": rt_dom,
+            "diagnose": diag_dom,
+            "doc": doc_dom,
+            "cam": cam_dom,
+            "comm": comm_dom,
+            "buffer": buf_dom,
+            "daemon": daemon_dom,
+            "flow": flow_dom,
+            "experiment": experiment_dom,
+            "history": hist_dom,
+            "memo": memo_dom,
+            "state": state_dom,
+            "hub": hub_dom,
+            "env": env_dom,
+            "ui": ui_dom,
+            "upgrade": upgrade_dom,
+        },
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = _build_common_parser()
     root = argparse.ArgumentParser(
         prog="vcli",
         description="精简重构版 MVP 视觉工程 CLI（工程编辑 / 宿主控制 / 在线属性 / 取图）",
@@ -45,451 +305,95 @@ def build_parser() -> argparse.ArgumentParser:
     )
     root.add_argument("--version", action="version", version=f"vcli {__version__}")
     sub = root.add_subparsers(dest="domain", required=True)
-
-    # doctor
-    p = sub.add_parser("doctor", parents=[common], help="检查运行环境、DLL 与工程持有进程")
-    p.set_defaults(op="doctor", handler=lambda a: doctor_dom.doctor(_cfg_from_args(a)))
-
-    # catalog
-    cat_p = sub.add_parser("catalog", parents=[common], help="扫描可用组件与脚本类型目录")
-    cat_sub = cat_p.add_subparsers(dest="action", required=True)
-    p = cat_sub.add_parser("list", parents=[common], help="列出可用组件/工具/脚本类型")
-    p.add_argument("--kind", choices=["factory", "script", "global", "used"])
-    p.add_argument("--all", dest="include_internal", action="store_true", help="包含内部组件类型")
-    p.set_defaults(op="catalog.list", handler=lambda a: _catalog_list(_cfg_from_args(a), a))
-
-    p = cat_sub.add_parser("show", parents=[common], help="查看指定类型的属性、槽位与模板工程")
-    p.add_argument("type")
-    p.set_defaults(op="catalog.show", handler=lambda a: _catalog_show(_cfg_from_args(a), a.type))
-
-    # algo (built-in MVP vision algorithms)
-    algo_p = sub.add_parser("algo", parents=[common], help="MVP 内置视觉算法工具发现、参数与挂载")
-    algo_sub = algo_p.add_subparsers(dest="action", required=True)
-    p = algo_sub.add_parser("list", parents=[common], help="按组件库或类别列出 MVP 内置视觉算法工具")
-    p.add_argument("--category", choices=["preprocess", "locate", "measure", "inspect", "script", "flow"])
-    p.add_argument("--lib", dest="lib_filter", help="按组件库 DLL 过滤（如 PowerCV / BasePackage）")
-    p.add_argument("--ready-only", action="store_true", help="仅列出已有模板可直接挂载的算法")
-    p.add_argument("--all", dest="include_all", action="store_true", help="同时包含流程/通讯组件")
-    p.set_defaults(op="algo.list", handler=lambda a: algo_dom.algo_list(
-        _cfg_from_args(a), category=a.category, lib_filter=a.lib_filter,
-        ready_only=a.ready_only, include_all=a.include_all
-    ))
-
-    p = algo_sub.add_parser("info", parents=[common], help="查看算法默认参数、LinkAttr 与在线 schema")
-    p.add_argument("type")
-    p.add_argument("--live", action="store_true", help="若宿主在线则附加实时 type/range")
-    p.add_argument("--url")
-    p.set_defaults(op="algo.info", handler=lambda a: algo_dom.algo_info(_cfg_from_args(a), a.type, live=a.live, url=a.url))
-
-    p = algo_sub.add_parser("add", parents=[common], help="向检测器挂载算法工具并配置参数/链接")
-    p.add_argument("project")
-    p.add_argument("detector")
-    p.add_argument("type")
-    p.add_argument("--as", dest="as_name")
-    p.add_argument("--from-project", dest="from_project")
-    p.add_argument("--from", dest="from_instance")
-    p.add_argument("--param", action="append", dest="params", help="属性=值（可重复）")
-    p.add_argument("--link", action="append", dest="links", help="属性=源组件.源属性（可重复）")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="algo.add", handler=lambda a: algo_dom.algo_add(
-        _cfg_from_args(a), a.project, a.detector, a.type, as_name=a.as_name,
-        from_project=a.from_project, from_instance=a.from_instance, params=a.params, links=a.links, apply=a.apply
-    ))
-
-    # skill (progressive disclosure for agents)
-    sk_p = sub.add_parser("skill", parents=[common], help="渐进式披露 Agent Skill 与动态能力上下文")
-    sk_sub = sk_p.add_subparsers(dest="action", required=True)
-    p = sk_sub.add_parser("list", parents=[common], help="显示 L1 精简索引与可按需展开的 topic 列表")
-    p.set_defaults(op="skill.list", handler=lambda a: skill_dom.skill_list(_cfg_from_args(a)))
-
-    p = sk_sub.add_parser("show", parents=[common], help="按需读取指定 topic 的 L2 详细指南")
-    p.add_argument("topic")
-    p.set_defaults(op="skill.show", handler=lambda a: skill_dom.skill_show(_cfg_from_args(a), a.topic))
-
-    p = sk_sub.add_parser("context", parents=[common], help="动态扫描当前可用算法、宿主与目标工程摘要")
-    p.add_argument("--project")
-    p.set_defaults(op="skill.context", handler=lambda a: skill_dom.skill_context(_cfg_from_args(a), project=a.project))
-
-    # project
-    proj_p = sub.add_parser("project", parents=[common], help="工程级离线操作与校验")
-    proj_sub = proj_p.add_subparsers(dest="action", required=True)
-    p = proj_sub.add_parser("list", parents=[common], help="列出所有工程及校验状态")
-    p.set_defaults(op="project.list", handler=lambda a: proj_dom.project_list(_cfg_from_args(a)))
-
-    p = proj_sub.add_parser("new", parents=[common], help="从零新建最小工程或从模板复制")
-    p.add_argument("name")
-    p.add_argument("--from", dest="from_project", help="从已有工程复制")
-    p.add_argument("--no-webapi", action="store_true", help="不自动附加 WebApi服务")
-    p.add_argument("--port", type=int, default=8090)
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="project.new", handler=lambda a: proj_dom.project_new(
-        _cfg_from_args(a), a.name, from_project=a.from_project, with_webapi=not a.no_webapi, port=a.port, apply=a.apply
-    ))
-
-    p = proj_sub.add_parser("info", parents=[common], help="查看工程结构总览")
-    p.add_argument("project")
-    p.set_defaults(op="project.info", handler=lambda a: proj_dom.project_info(_cfg_from_args(a), a.project))
-
-    p = proj_sub.add_parser("validate", parents=[common], help="校验工程结构与连线一致性")
-    p.add_argument("project")
-    p.add_argument("--strict", action="store_true")
-    p.set_defaults(op="project.validate", handler=lambda a: proj_dom.project_validate(_cfg_from_args(a), a.project, strict=a.strict))
-
-    p = proj_sub.add_parser("resources", parents=[common], help="检查工程显式库与输入资源文件")
-    p.add_argument("project")
-    p.set_defaults(op="project.resources", handler=lambda a: proj_dom.project_resources(_cfg_from_args(a), a.project))
-
-    p = proj_sub.add_parser("sync", parents=[common], help="按 JSON 声明计划单事务搭建/修改工程")
-    p.add_argument("project")
-    p.add_argument("--plan", required=True, help="JSON 构建计划路径")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="project.sync", handler=lambda a: proj_dom.project_sync(_cfg_from_args(a), a.project, plan_file=a.plan, apply=a.apply))
-
-    p = proj_sub.add_parser("diff", parents=[common], help="语义对比两个工程（库/组件/工具/属性/链接/路由）")
-    p.add_argument("project_a")
-    p.add_argument("project_b")
-    p.set_defaults(op="project.diff", handler=lambda a: proj_dom.project_diff(_cfg_from_args(a), a.project_a, a.project_b))
-
-    p = proj_sub.add_parser("backup", parents=[common], help="备份工程 XML 及指纹到 state/backups")
-    p.add_argument("project")
-    p.add_argument("--tag")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="project.backup", handler=lambda a: proj_dom.project_backup(_cfg_from_args(a), a.project, tag=a.tag, apply=a.apply))
-
-    p = proj_sub.add_parser("restore", parents=[common], help="从备份目录或 XML 恢复工程（自动先备份现有文件）")
-    p.add_argument("project")
-    p.add_argument("--from-backup", required=True, dest="from_backup")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="project.restore", handler=lambda a: proj_dom.project_restore(_cfg_from_args(a), a.project, from_backup=a.from_backup, apply=a.apply))
-
-    p = proj_sub.add_parser("rename", parents=[common], help="安全重命名工程 XML（含严格校验与原件备份）")
-    p.add_argument("project")
-    p.add_argument("new_name")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="project.rename", handler=lambda a: proj_dom.project_rename(_cfg_from_args(a), a.project, a.new_name, apply=a.apply))
-
-    p = proj_sub.add_parser("delete", parents=[common], help="安全删除工程 XML（删除前自动备份）")
-    p.add_argument("project")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="project.delete", handler=lambda a: proj_dom.project_delete(_cfg_from_args(a), a.project, apply=a.apply))
-
-    # comp
-    comp_p = sub.add_parser("comp", parents=[common], help="顶层组件实例与属性操作")
-    comp_sub = comp_p.add_subparsers(dest="action", required=True)
-    p = comp_sub.add_parser("list", parents=[common], help="列出组件")
-    p.add_argument("project")
-    p.set_defaults(op="comp.list", handler=lambda a: comp_dom.comp_list(_cfg_from_args(a), a.project))
-
-    p = comp_sub.add_parser("info", parents=[common], help="查看组件全部属性与子槽位")
-    p.add_argument("project")
-    p.add_argument("comp")
-    p.set_defaults(op="comp.info", handler=lambda a: comp_dom.comp_info(_cfg_from_args(a), a.project, a.comp))
-
-    p = comp_sub.add_parser("add", parents=[common], help="新增组件实例")
-    p.add_argument("project")
-    p.add_argument("type")
-    p.add_argument("--as", dest="as_name")
-    p.add_argument("--from-project", dest="from_project")
-    p.add_argument("--from", dest="from_instance")
-    p.add_argument("--no-canvas", action="store_true")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="comp.add", handler=lambda a: comp_dom.comp_add(
-        _cfg_from_args(a), a.project, a.type, as_name=a.as_name, from_project=a.from_project,
-        from_instance=a.from_instance, canvas=(False if a.no_canvas else None), apply=a.apply
-    ))
-
-    p = comp_sub.add_parser("del", parents=[common], help="删除组件实例")
-    p.add_argument("project")
-    p.add_argument("comp")
-    p.add_argument("--force", action="store_true")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="comp.del", handler=lambda a: comp_dom.comp_del(_cfg_from_args(a), a.project, a.comp, force=a.force, apply=a.apply))
-
-    p = comp_sub.add_parser("move", parents=[common], help="修改组件画布坐标框")
-    p.add_argument("project")
-    p.add_argument("comp")
-    p.add_argument("--x", type=int)
-    p.add_argument("--y", type=int)
-    p.add_argument("--w", type=int)
-    p.add_argument("--h", type=int)
-    p.add_argument("--rect")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="comp.move", handler=lambda a: comp_dom.comp_move(
-        _cfg_from_args(a), a.project, a.comp, x=a.x, y=a.y, w=a.w, h=a.h, rect=a.rect, apply=a.apply
-    ))
-
-    p = comp_sub.add_parser("get", parents=[common], help="读取离线组件属性值")
-    p.add_argument("project")
-    p.add_argument("key")
-    p.set_defaults(op="comp.get", handler=lambda a: comp_dom.comp_get(_cfg_from_args(a), a.project, a.key))
-
-    p = comp_sub.add_parser("set", parents=[common], help="修改离线组件属性值")
-    p.add_argument("project")
-    p.add_argument("pairs", nargs="+")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="comp.set", handler=lambda a: comp_dom.comp_set(_cfg_from_args(a), a.project, a.pairs, apply=a.apply))
-
-    p = comp_sub.add_parser("link", parents=[common], help="设置或清除离线属性链接 <LinkAttr>")
-    p.add_argument("project")
-    p.add_argument("target")
-    p.add_argument("source", nargs="?")
-    p.add_argument("--clear", action="store_true")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="comp.link", handler=lambda a: comp_dom.comp_link(
-        _cfg_from_args(a), a.project, a.target, a.source, clear=a.clear, apply=a.apply
-    ))
-
-    # tool
-    tool_p = sub.add_parser("tool", parents=[common], help="检测器内部工具链操作")
-    tool_sub = tool_p.add_subparsers(dest="action", required=True)
-    p = tool_sub.add_parser("list", parents=[common], help="列出检测器工具链")
-    p.add_argument("project")
-    p.add_argument("detector", nargs="?")
-    p.set_defaults(op="tool.list", handler=lambda a: tool_dom.tool_list(_cfg_from_args(a), a.project, a.detector))
-
-    p = tool_sub.add_parser("info", parents=[common], help="查看工具属性")
-    p.add_argument("project")
-    p.add_argument("tool")
-    p.set_defaults(op="tool.info", handler=lambda a: tool_dom.tool_info(_cfg_from_args(a), a.project, a.tool))
-
-    p = tool_sub.add_parser("add", parents=[common], help="向检测器挂载新工具")
-    p.add_argument("project")
-    p.add_argument("detector")
-    p.add_argument("type")
-    p.add_argument("--as", dest="as_name")
-    p.add_argument("--from-project", dest="from_project")
-    p.add_argument("--from", dest="from_instance")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="tool.add", handler=lambda a: tool_dom.tool_add(
-        _cfg_from_args(a), a.project, a.detector, a.type, as_name=a.as_name,
-        from_project=a.from_project, from_instance=a.from_instance, apply=a.apply
-    ))
-
-    p = tool_sub.add_parser("del", parents=[common], help="从检测器摘除工具")
-    p.add_argument("project")
-    p.add_argument("detector")
-    p.add_argument("tool")
-    p.add_argument("--purge", action="store_true")
-    p.add_argument("--force", action="store_true")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="tool.del", handler=lambda a: tool_dom.tool_del(
-        _cfg_from_args(a), a.project, a.detector, a.tool, purge=a.purge, force=a.force, apply=a.apply
-    ))
-
-    p = tool_sub.add_parser("move", parents=[common], help="调整工具在检测器中的执行顺序")
-    p.add_argument("project")
-    p.add_argument("detector")
-    p.add_argument("tool")
-    p.add_argument("pos")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="tool.move", handler=lambda a: tool_dom.tool_move(_cfg_from_args(a), a.project, a.detector, a.tool, a.pos, apply=a.apply))
-
-    p = tool_sub.add_parser("set", parents=[common], help="单个或批量修改工具参数")
-    p.add_argument("project")
-    p.add_argument("pairs", nargs="+")
-    p.add_argument("--select")
-    p.add_argument("--all", dest="all_tools", action="store_true")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="tool.set", handler=lambda a: tool_dom.tool_set(
-        _cfg_from_args(a), a.project, a.pairs, select=a.select, all_tools=a.all_tools, apply=a.apply
-    ))
-
-    # route
-    route_p = sub.add_parser("route", parents=[common], help="槽位真实路由与正交连线管理")
-    route_sub = route_p.add_subparsers(dest="action", required=True)
-    p = route_sub.add_parser("list", parents=[common], help="列出路由与连线")
-    p.add_argument("project")
-    p.set_defaults(op="route.list", handler=lambda a: route_dom.route_list(_cfg_from_args(a), a.project))
-
-    p = route_sub.add_parser("check", parents=[common], help="校验路由与连线一致性")
-    p.add_argument("project")
-    p.set_defaults(op="route.check", handler=lambda a: route_dom.route_check(_cfg_from_args(a), a.project))
-
-    p = route_sub.add_parser("set", parents=[common], help="设置发送槽路由并可选同步连线")
-    p.add_argument("project")
-    p.add_argument("source", help="发送端 组件:槽位")
-    p.add_argument("targets", nargs="+", help="接收端 组件:槽位 ...")
-    p.add_argument("--create", action="store_true")
-    p.add_argument("--line", action="store_true")
-    p.add_argument("--type", dest="slot_type", default="1")
-    p.add_argument("--points", action="append", help="按接收端顺序提供正交坐标")
-    p.add_argument("--from-project", dest="from_project")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="route.set", handler=lambda a: route_dom.route_set(
-        _cfg_from_args(a), a.project, a.source, a.targets, create_prop=a.create,
-        line=a.line, slot_type=a.slot_type, points=a.points, from_project=a.from_project, apply=a.apply
-    ))
-
-    p = route_sub.add_parser("clear", parents=[common], help="清空发送槽路由及对应连线")
-    p.add_argument("project")
-    p.add_argument("source")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="route.clear", handler=lambda a: route_dom.route_clear(_cfg_from_args(a), a.project, a.source, apply=a.apply))
-
-    p = route_sub.add_parser("slot-add", parents=[common], help="为组件扩容接收槽位（如检测结果综合多路输入）")
-    p.add_argument("project")
-    p.add_argument("comp")
-    p.add_argument("--from-slot")
-    p.add_argument("--as", dest="as_name")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="route.slot_add", handler=lambda a: route_dom.route_slot_add(
-        _cfg_from_args(a), a.project, a.comp, from_slot=a.from_slot, as_name=a.as_name, apply=a.apply
-    ))
-
-    # host
-    host_p = sub.add_parser("host", parents=[common], help="MVPlatform/MVP_Console 宿主控制、日志与身份核验")
-    host_sub = host_p.add_subparsers(dest="action", required=True)
-    p = host_sub.add_parser("status", parents=[common], help="查询当前 exe 对应的宿主进程状态")
-    p.add_argument("--target", choices=["mvp", "console"], default="mvp")
-    p.add_argument("--check", action="store_true", help="未运行返回 1")
-    p.set_defaults(op="host.status", handler=lambda a: host_dom.host_status(_cfg_from_args(a), target=a.target, check=a.check))
-
-    p = host_sub.add_parser("state", parents=[common], help="汇总宿主进程、WebApi、当前工程、工作状态与待固化计划")
-    p.add_argument("--target", choices=["mvp", "console"], default="mvp")
-    p.add_argument("--url")
-    p.set_defaults(op="host.state", handler=lambda a: host_dom.host_state(_cfg_from_args(a), target=a.target, url=a.url))
-
-    p = host_sub.add_parser("verify", parents=[common], help="核验宿主进程、工程身份、WebApi 与组件树")
-    p.add_argument("--target", choices=["mvp", "console"], default="mvp")
-    p.add_argument("--project")
-    p.add_argument("--allow-empty", action="store_true")
-    p.add_argument("--url")
-    p.set_defaults(op="host.verify", handler=lambda a: host_dom.host_verify(
-        _cfg_from_args(a), target=a.target, project=a.project, allow_empty=a.allow_empty, url=a.url
-    ))
-
-    p = host_sub.add_parser("start", parents=[common], help="启动宿主并支持后台无焦点/隐藏运行")
-    p.add_argument("--target", choices=["mvp", "console"], default="mvp")
-    p.add_argument("--project")
-    p.add_argument("--run", action="store_true")
-    p.add_argument("--ensure-webapi", action="store_true")
-    p.add_argument("--webapi-port", type=int)
-    p.add_argument("--window", choices=["minimized", "hidden", "normal"], default="minimized",
-                   help="窗口模式：minimized（后台最小化不抢焦点）/ hidden（打开后隐藏）/ normal")
-    p.add_argument("--dry-run", action="store_true")
-    p.set_defaults(op="host.start", handler=lambda a: host_dom.host_start(
-        _cfg_from_args(a), target=a.target, project=a.project, run=a.run, ensure_webapi=a.ensure_webapi,
-        webapi_port=a.webapi_port, window_mode=a.window, dry_run=a.dry_run
-    ))
-
-    p = host_sub.add_parser("stop", parents=[common], help="优雅停止宿主并自动固化待写入的属性计划")
-    p.add_argument("--target", choices=["mvp", "console"], default="mvp")
-    g = p.add_mutually_exclusive_group()
-    g.add_argument("--save", dest="save", action="store_true", default=None)
-    g.add_argument("--discard", dest="save", action="store_false")
-    p.add_argument("--force", action="store_true")
-    p.add_argument("--timeout", type=float, default=8.0)
-    p.add_argument("--no-persist", action="store_true", help="跳过关闭时自动回写待固化属性计划")
-    p.add_argument("--project", help="显式指定待固化工程名（默认从运行中宿主读取）")
-    p.add_argument("--url")
-    p.set_defaults(op="host.stop", handler=lambda a: host_dom.host_stop(
-        _cfg_from_args(a), target=a.target, save=a.save, force=a.force, timeout=a.timeout,
-        no_persist=a.no_persist, project=a.project, url=a.url
-    ))
-
-    p = host_sub.add_parser("logs", parents=[common], help="读取并解码 GBK 平台运行日志")
-    p.add_argument("--tail", type=int, default=50)
-    p.add_argument("--errors", action="store_true")
-    p.add_argument("--day", help="YYYYMMDD，默认今天")
-    p.set_defaults(op="host.logs", handler=lambda a: host_dom.host_logs(
-        _cfg_from_args(a), tail=a.tail, errors_only=a.errors, day=a.day
-    ))
-
-    cfg_p = host_sub.add_parser("cfg", parents=[common], help="MVPlatform.cfg / MVP_Console.cfg 读写")
-    cfg_sub = cfg_p.add_subparsers(dest="cfg_action", required=True)
-    p = cfg_sub.add_parser("get", parents=[common], help="读取 cfg")
-    p.add_argument("key", nargs="?")
-    p.add_argument("--target", choices=["mvp", "console"], default="mvp")
-    p.set_defaults(op="host.cfg.get", handler=lambda a: host_dom.cfg_get(_cfg_from_args(a), a.key, target=a.target))
-
-    p = cfg_sub.add_parser("set", parents=[common], help="写入 cfg")
-    p.add_argument("pairs", nargs="+")
-    p.add_argument("--target", choices=["mvp", "console"], default="mvp")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(op="host.cfg.set", handler=lambda a: host_dom.cfg_set(_cfg_from_args(a), a.pairs, apply=a.apply, target=a.target))
-
-    # attr
-    attr_p = sub.add_parser("attr", parents=[common], help="在线 WebApi 组件属性读写")
-    attr_sub = attr_p.add_subparsers(dest="action", required=True)
-    p = attr_sub.add_parser("list", parents=[common], help="列出在线组件")
-    p.add_argument("--url")
-    p.set_defaults(op="attr.list", handler=lambda a: rt_dom.attr_list(_cfg_from_args(a), url=a.url))
-
-    p = attr_sub.add_parser("info", parents=[common], help="读取在线组件属性 schema")
-    p.add_argument("comp")
-    p.add_argument("--url")
-    p.set_defaults(op="attr.info", handler=lambda a: rt_dom.attr_info(_cfg_from_args(a), a.comp, url=a.url))
-
-    p = attr_sub.add_parser("get", parents=[common], help="读取在线属性值")
-    p.add_argument("keys", nargs="+")
-    p.add_argument("--url")
-    p.set_defaults(op="attr.get", handler=lambda a: rt_dom.attr_get(_cfg_from_args(a), a.keys, url=a.url))
-
-    p = attr_sub.add_parser("set", parents=[common], help="写入在线属性并读回校验")
-    p.add_argument("pairs", nargs="+")
-    p.add_argument("--strict", action="store_true")
-    p.add_argument("--persist", action="store_true", help="将已校验的在线修改记入持久化计划，在 host stop 时自动写回 XML")
-    p.add_argument("--project", help="配合 --persist 指定工程名（默认自动查询宿主）")
-    p.add_argument("--url")
-    p.set_defaults(op="attr.set", handler=lambda a: rt_dom.attr_set(
-        _cfg_from_args(a), a.pairs, strict=a.strict, persist=a.persist, project=a.project, url=a.url
-    ))
-
-    p = attr_sub.add_parser("cmd", parents=[common], help="调用 WebApi execute-cmd-json 并自动二次解包响应 JSON")
-    p.add_argument("cmd_json", help="JSON 指令字符串")
-    p.add_argument("--url")
-    p.set_defaults(op="attr.cmd", handler=lambda a: rt_dom.attr_cmd(_cfg_from_args(a), a.cmd_json, url=a.url))
-
-    # snap
-    p = sub.add_parser("snap", parents=[common], help="同步采图与指标快照")
-    p.add_argument("comp")
-    p.add_argument("--attrs", help="逗号分隔属性名")
-    p.add_argument("--image", help="指定图像属性名")
-    p.add_argument("--out", help="图像输出路径")
-    p.add_argument("--png", action="store_true")
-    p.add_argument("--wait", type=float, default=0.0)
-    p.add_argument("--sync-comp", help="计数同步组件")
-    p.add_argument("--url")
-    p.set_defaults(op="snap", handler=lambda a: _snap(_cfg_from_args(a), a))
-
-    # diagnose
-    p = sub.add_parser("diagnose", parents=[common], help="四段式工程健康检查、监控探测与日志故障定位")
-    p.add_argument("project")
-    p.add_argument("--live", action="store_true", help="实时探测在线 WebApi 监控指标")
-    p.add_argument("--tail", type=int, default=40, help="提取最近错误日志行数")
-    p.add_argument("--url")
-    p.set_defaults(op="diagnose", handler=lambda a: diag_dom.diagnose_project(
-        _cfg_from_args(a), a.project, live=a.live, log_tail=a.tail, url=a.url
-    ))
-
+    commands.register_all(sub, common, _command_context())
     return root
 
 
 def _catalog_list(cfg: RuntimeConfig, args: argparse.Namespace) -> CommandResult:
-    rows = catalog.list_types(cfg, kind=args.kind, include_internal=args.include_internal)
-    lines = [f"{r['name']:24s} {r['kind']:8s} {r['status']:16s} libs={','.join(r['libs'])}" for r in rows]
-    return CommandResult(data={"count": len(rows), "types": rows}, text="\n".join(lines))
+    rows = catalog.list_types(
+        cfg,
+        kind=args.kind,
+        include_internal=args.include_internal,
+        category=getattr(args, "category", None),
+        search=getattr(args, "search", None),
+    )
+    if getattr(args, "ready_only", False):
+        rows = [r for r in rows if r.get("status") == "ready"]
+
+    if getattr(args, "summary", False):
+        summary = catalog.summarize_catalog(rows)
+        lines = [
+            f"{c['category']:12s} count={c['count']:3d} ready={c['ready']:3d} ui={c['with_ui']:3d}"
+            for c in summary["categories"]
+        ]
+        return CommandResult(data=summary, text="\n".join(lines) or "(空目录)")
+
+    if getattr(args, "names_only", False):
+        names = [r["name"] for r in rows]
+        return CommandResult(data={"count": len(names), "names": names}, text="\n".join(names))
+
+    compact = bool(getattr(args, "compact", False))
+    out_rows = [catalog.compact_type_row(r) for r in rows] if compact else rows
+    lines = [
+        f"{r['name']:24s} {r['kind']:8s} [{r.get('category', '-'):10s}] {r['status']:16s} "
+        f"libs={','.join(r.get('library_dlls') or r.get('libs') or [])}"
+        for r in out_rows
+    ]
+    return CommandResult(data={"count": len(out_rows), "types": out_rows}, text="\n".join(lines))
 
 
-def _catalog_show(cfg: RuntimeConfig, comp_type: str) -> CommandResult:
+def _catalog_show(cfg: RuntimeConfig, comp_type: str, *, compact: bool = False) -> CommandResult:
     info = catalog.show_type(cfg, comp_type)
-    lines = [f"类型: {info['name']} ({info['kind']})", f"模板: {info['templates']}"]
-    return CommandResult(data=info, text="\n".join(lines))
+    data = catalog.compact_type_detail(info) if compact else info
+    lines = [
+        f"类型: {data['name']} ({data['kind']}, {data.get('category', '-')})",
+        f"模板: {data.get('template') if compact else data.get('templates')}",
+    ]
+    return CommandResult(data=data, text="\n".join(lines))
+
+
+def _catalog_native_refresh(
+    cfg: RuntimeConfig,
+    *,
+    types: list[str] | None = None,
+    libs: str = "BasePackage;PowerCV;HKDriver;DHDriver;BaslerDriver;ITekDriver;AVTDriver;AuxCom;",
+    include_all: bool = False,
+) -> CommandResult:
+    data = catalog.refresh_native_catalog(cfg, types=types, libs=libs, include_all=include_all)
+    text = (
+        f"原生 Schema 缓存已刷新: updated={data['updated_count']}/{data['requested_count']} "
+        f"failed={data['failed_count']} -> {data['cache_path']}"
+    )
+    return CommandResult(data=data, text=text, partial=bool(data["failed_count"] and data["updated_count"]))
 
 
 def _snap(cfg: RuntimeConfig, args: argparse.Namespace) -> CommandResult:
+    from .errors import UsageError
+
+    comp = (getattr(args, "comp_flag", None) or getattr(args, "comp", None) or "").strip()
+    shm = getattr(args, "shm", None)
+    project = getattr(args, "project", None)
+    if not comp and not shm and not project:
+        raise UsageError("snap 需要提供目标组件名（位置参数 comp / --comp）、--shm <共享内存名> 或 --project <工程名>")
     attrs = None
     if args.attrs is not None:
         attrs = [x.strip() for x in args.attrs.split(",") if x.strip()]
     return rt_dom.snap(
         cfg,
-        args.comp,
+        comp,
         attrs=attrs,
         image_attr=args.image,
         out=args.out,
         png=args.png,
         wait=args.wait,
         sync_comp=args.sync_comp,
+        compact=bool(getattr(args, "compact", False)),
+        crop=getattr(args, "crop", None),
+        scale=getattr(args, "scale", None),
+        full_shape=bool(getattr(args, "full_shape", False)),
+        shape_only=bool(getattr(args, "shape_only", False)),
+        shm=shm,
+        project=project,
         url=args.url,
     )
 
@@ -504,7 +408,20 @@ def main(argv: list[str] | None = None) -> int:
             args = parser.parse_args(raw)
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 2
-        if "--json" in raw and code != 0:
+        profile_agent = _raw_profile(raw) == "agent"
+        compact_parse = "--min-json" in raw or profile_agent
+        fields_parse = None
+        for index, token in enumerate(raw):
+            if token == "--fields" and index + 1 < len(raw):
+                fields_parse = raw[index + 1]
+                break
+            if token.startswith("--fields="):
+                fields_parse = token.split("=", 1)[1]
+                break
+        wants_json = (
+            _raw_has_flag(raw, "--json") or compact_parse or fields_parse is not None
+        )
+        if wants_json and code != 0:
             lines = parse_err.getvalue().strip().splitlines()
             emit_json({
                 "ok": False,
@@ -513,16 +430,211 @@ def main(argv: list[str] | None = None) -> int:
                 "phase": "parse",
                 "data": {},
                 "error": lines[-1] if lines else "参数解析失败",
-            })
+            }, compact=compact_parse, fields=fields_parse)
             return code
         if parse_err.getvalue():
             print(parse_err.getvalue(), file=sys.stderr, end="")
         return code
 
     op = getattr(args, "op", "cli")
-    as_json = bool(getattr(args, "json", False))
-    handler: Callable[[], CommandResult] = lambda: args.handler(args)
-    return run_command(op, as_json, handler)
+    profile, as_json, compact_json, quiet, fields = _output_settings(args, op)
+    extra_args = _apply_agent_profile(args, op, profile)
+    if extra_args:
+        # Keep daemon/elevated dispatches (which replay ``raw``) profile-consistent.
+        raw = raw + extra_args
+    try:
+        route = _route_from_args(args)
+    except CliError as exc:
+        if as_json:
+            emit_json({
+                "ok": False,
+                "returncode": exc.returncode,
+                "operation": op,
+                "phase": exc.phase,
+                "code": getattr(exc, "code", "USAGE_ERROR"),
+                "data": exc.details,
+                "error": str(exc),
+            }, compact=compact_json, fields=fields)
+        else:
+            print(str(exc), file=sys.stderr)
+        return exc.returncode
+    explicit_route_daemon = route.execution.value == "daemon"
+    explicit_route_direct = route.execution.value == "direct" or route.target.value == "sandbox"
+    no_elevate = bool(getattr(args, "no_elevate", False)) or (
+        os.environ.get(elevate.NO_ELEVATE_ENV) == "1"
+        or os.environ.get(elevate.ELEVATED_CHILD_ENV) == "1"
+    )
+    can_elevate = os.name == "nt" and not elevate.is_admin() and not no_elevate
+
+    def _run_elevated(reason: str | None = None) -> int:
+        rc, err, _captured = elevate.relaunch(raw, as_json=as_json)
+        if err:
+            phase = "cancelled" if rc == 1223 else "runtime"
+            if as_json:
+                data: dict[str, object] = {"uac_cancelled": rc == 1223}
+                if reason:
+                    data["trigger"] = reason
+                emit_json({
+                    "ok": False,
+                    "returncode": rc,
+                    "operation": op,
+                    "phase": phase,
+                    "data": data,
+                    "error": err,
+                }, compact=compact_json, fields=fields)
+            else:
+                print(err, file=sys.stderr)
+        return rc
+
+    if can_elevate and bool(getattr(args, "elevate", False)):
+        return _run_elevated("explicit --elevate")
+
+    if can_elevate and op in ("daemon.start", "daemon.run"):
+        already_up = (
+            op == "daemon.start"
+            and daemon_mod.connect_running_daemon(_cfg_from_args(args), timeout=0.6) is not None
+        )
+        if not already_up:
+            return _run_elevated(f"auto-elevate {op}")
+
+    explicit_via_daemon = bool(getattr(args, "via_daemon", False)) or explicit_route_daemon
+    force_local = bool(getattr(args, "local", False)) or explicit_route_direct
+    # ``--progress`` no longer forces ``--local``: daemon RPC requests carry a
+    # per-request progress file that the client tails to stderr while the RPC
+    # is still running (see ``progress_channel`` / ``daemon_exec``).
+    cfg_for_dispatch: RuntimeConfig | None = None
+    use_daemon = False
+    if explicit_via_daemon and not force_local and op not in (
+        "daemon.run",
+        "daemon.start",
+        "daemon.stop",
+        "daemon.exec",
+    ):
+        cfg_for_dispatch = _cfg_from_args(args)
+        use_daemon = True
+    elif (
+        not force_local
+        and os.environ.get("VCLI_NO_AUTO_DAEMON") != "1"
+        and op not in (
+            "daemon.run",
+            "daemon.start",
+            "daemon.stop",
+            "daemon.exec",
+            "daemon.status",
+            "collect.start",
+            "collect.stop",
+            "collect.status",
+            "ui.launch",
+        )
+    ):
+        cfg_cand = _cfg_from_args(args)
+        if daemon_mod.connect_for_auto_dispatch(cfg_cand, timeout=0.6) is not None:
+            cfg_for_dispatch = cfg_cand
+            use_daemon = True
+
+    if use_daemon and cfg_for_dispatch is not None:
+        long_daemon_ops = {"algo.live_tune", "algo.auto_tune", "algo.bench", "host.eval", "flow.run"}
+        default_timeout = "600" if op in long_daemon_ops else "60"
+        daemon_timeout = float(os.environ.get("VCLI_DAEMON_TIMEOUT", default_timeout))
+        progress_path: Path | None = None
+        request_id: str | None = None
+        if bool(getattr(args, "progress", False)):
+            # One uuid drives both the SSE request id and the fallback file.
+            request_id = uuid.uuid4().hex
+            progress_path = (
+                cfg_for_dispatch.state_dir
+                / "daemon"
+                / "progress"
+                / f"{request_id}.jsonl"
+            )
+            # Discovery hint: record the request id for tools (Tune Lab) and
+            # print it to stderr so scripts can capture it. stdout JSON stays
+            # untouched.
+            daemon_mod.write_last_request(cfg_for_dispatch, request_id, raw)
+            try:
+                print(f"progress request_id={request_id}", file=sys.stderr, flush=True)
+            except Exception:
+                pass
+        handler: Callable[[], CommandResult] = lambda: daemon_dom.daemon_exec(
+            cfg_for_dispatch,
+            raw,
+            timeout=daemon_timeout,
+            progress_file=progress_path,
+            request_id=request_id,
+        )
+    else:
+        from . import memo_store as ms
+
+        def _local_handler() -> CommandResult:
+            res = args.handler(args)
+            if isinstance(res.data, dict):
+                try:
+                    ms.inject_layered_memo_hints(
+                        _cfg_from_args(args), op=op, args=args, data=res.data
+                    )
+                except Exception:
+                    pass
+            try:
+                from . import automation as automation_mod
+
+                res = automation_mod.apply_after(
+                    res,
+                    args=args,
+                    op=op,
+                    cfg=_cfg_from_args(args),
+                    argv=raw,
+                )
+            except Exception:
+                pass
+            return res
+
+        handler = _local_handler
+    on_complete_cb = None
+    if not (use_daemon and cfg_for_dispatch is not None):
+        def _record_local(rc: int, phase: str, data: object, err: str | None, dur_ms: float, out_bytes: int) -> None:
+            try:
+                local_cfg = _cfg_from_args(args)
+            except Exception:
+                return
+            hs.record_event(
+                local_cfg,
+                op=op,
+                dispatch="local",
+                argv=raw,
+                args=args,
+                returncode=rc,
+                phase=phase,
+                data=data if isinstance(data, dict) else {},
+                error=err,
+                duration_ms=dur_ms,
+                output_bytes=out_bytes,
+            )
+
+        on_complete_cb = _record_local
+
+    evidence_cfg: RuntimeConfig | None = cfg_for_dispatch
+    if evidence_cfg is None:
+        try:
+            evidence_cfg = _cfg_from_args(args)
+        except Exception:
+            evidence_cfg = None
+
+    try:
+        with use_route(route):
+            return run_command(
+                op,
+                as_json,
+                handler,
+                compact_json=compact_json,
+                quiet=quiet,
+                fields=fields,
+                rethrow=(ElevationRequiredError,) if can_elevate else (),
+                on_complete=on_complete_cb,
+                evidence_cfg=evidence_cfg,
+                argv=raw,
+            )
+    except ElevationRequiredError as exc:
+        return _run_elevated(str(exc))
 
 
 def entrypoint() -> int:

@@ -3,7 +3,7 @@
 ## 1. 新增命令的标准流程
 
 1. 确定命令属于哪个 domain。
-2. 在 `vision_cli/cli.py` 注册参数。
+2. 在 `vision_cli/cli.py` 注册参数（Workspace 采用独立 `vision_cli/commands/workspace.py` 注册，由 CLI 最小挂入；其增量 registry 与 generated index 见 `workspace.md`）。
 3. 在 `vision_cli/domains/<domain>.py` 实现业务函数。
 4. 返回 `CommandResult`，不要直接打印 JSON。
 5. 明确是否只读、预览、`--apply` 或在线写入。
@@ -93,14 +93,35 @@ host_client.get_image
 XML 编辑：临时目录 + backup + conflict 测试
 WebApi：本地 Stub HTTP server
 宿主：明确标记 Windows live test
-Harness：CliExecutor + mock Agent
+端到端 CLI：CLI 子命令与 flow 编排集成测试
 ```
 
-## 7. 兼容性要求
 
-新增字段向后兼容；破坏性变化必须：
+## 8. 命令元数据与能力发现
 
-- 更新 Harness 消费方；
-- 更新所有 JSON 断言；
-- 增加迁移说明；
-- 说明旧版 CLI 的对应能力。
+每个 operation 必须在 `vision_cli/command_registry.py` 有唯一静态声明。元数据至少包括：
+
+```text
+operation / domain / action / command / summary / owner
+mutating / effect_tier / state / side_effects
+supports_preview / supports_apply / supports_rollback
+capability.requires_host / requires_native / supports_native / supports_http
+```
+
+注册表是 parser、`onboard`/`recipe`、Skill/文档索引和测试矩阵的共同事实源。元数据描述潜在副作用和支持路径，不代表本次执行已经成功，也不代表现场资源实际可用。
+
+```python
+from vision_cli.command_registry import (
+    get_command_spec,
+    list_capabilities,
+    validate_parser_registry,
+)
+```
+
+新增命令时必须同时：
+
+1. 添加 registry 记录；
+2. 运行 parser/registry 一一对应校验；
+3. 声明副作用和 transport/session/target 能力；
+4. 更新对应测试；
+5. 仅在场景说明、安全语义或故障处理有变化时手工补充设计文档。

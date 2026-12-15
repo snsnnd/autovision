@@ -13,11 +13,15 @@ import json
 import os
 import re
 import shutil
+import socket
+import threading
+import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .errors import ConflictError, RuntimeFailure, UsageError, ValidationError
 
@@ -198,6 +202,32 @@ def _prop_pattern(prop_name: str) -> re.Pattern[str]:
     )
 
 
+_UNESCAPED_AMP_RE = re.compile(r"&(?!lt;|gt;|amp;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)")
+
+
+def xml_escape_text(value: str) -> str:
+    """Escape text for XML <Val>/<LinkAttr> element content."""
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def xml_unescape_text(value: str) -> str:
+    """Decode XML character entities in <Val>/<LinkAttr> element content."""
+    return value.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+
+def _check_xml_text_syntax(text: str) -> list[str]:
+    """Verify <Val>/<LinkAttr> text nodes and normalized element syntax without breaking MVP parenthesized tags."""
+    errs: list[str] = []
+    for tag in ("Val", "LinkAttr"):
+        for m in re.finditer(rf"<{tag}>([\s\S]*?)</{tag}>", text):
+            body = m.group(1)
+            if "<" in body:
+                errs.append(f"<{tag}> 内包含未转义 '<': {body[:40]!r}")
+            elif _UNESCAPED_AMP_RE.search(body):
+                errs.append(f"<{tag}> 内包含未转义 '&': {body[:40]!r}")
+    return errs
+
+
 def get_prop(block_text: str, prop_name: str) -> str | None:
     pat = re.compile(
         r"<" + re.escape(prop_name) + r"(?:\s[^>]*)?>\s*" + _VAL_CAPTURE,
@@ -206,7 +236,7 @@ def get_prop(block_text: str, prop_name: str) -> str | None:
     match = pat.search(block_text)
     if not match:
         return None
-    return "" if match.group(1) is None else match.group(1)
+    return "" if match.group(1) is None else xml_unescape_text(match.group(1))
 
 
 def props_of(block_text: str) -> list[tuple[str, str]]:
@@ -219,7 +249,7 @@ def props_of(block_text: str) -> list[tuple[str, str]]:
         r"<([^\s/>]+)(?:\s[^>]*)?>\s*" + _VAL_CAPTURE + r"[\s\S]*?</\1>",
         flags=re.S,
     )
-    return [(m.group(1), "" if m.group(2) is None else m.group(2)) for m in pat.finditer(stripped)]
+    return [(m.group(1), "" if m.group(2) is None else xml_unescape_text(m.group(2))) for m in pat.finditer(stripped)]
 
 
 def set_prop(block_text: str, prop_name: str, value: str) -> str:
@@ -227,7 +257,8 @@ def set_prop(block_text: str, prop_name: str, value: str) -> str:
     matches = list(pat.finditer(block_text))
     if len(matches) != 1:
         raise ValidationError(f"属性 {prop_name} 不存在或不唯一（命中 {len(matches)} 次）")
-    return pat.sub(lambda m: m.group(1) + f"<Val>{value}</Val>", block_text, count=1)
+    escaped = xml_escape_text(str(value))
+    return pat.sub(lambda m: m.group(1) + f"<Val>{escaped}</Val>", block_text, count=1)
 
 
 def set_own_prop(block_text: str, prop_name: str, value: str) -> str:
@@ -238,7 +269,8 @@ def set_own_prop(block_text: str, prop_name: str, value: str) -> str:
     if len(matches) != 1:
         raise ValidationError(f"属性 {prop_name} 不存在或不唯一（命中 {len(matches)} 次）")
     old_prop = matches[0].group(0)
-    new_prop = matches[0].group(1) + f"<Val>{value}</Val>"
+    escaped = xml_escape_text(str(value))
+    new_prop = matches[0].group(1) + f"<Val>{escaped}</Val>"
     if block_text.count(old_prop) == 1:
         return block_text.replace(old_prop, new_prop, 1)
     # Disambiguate by locating the exact span before any child <Component> block
@@ -247,17 +279,18 @@ def set_own_prop(block_text: str, prop_name: str, value: str) -> str:
     head = block_text[:prefix_end]
     tail = block_text[prefix_end:]
     if len(list(pat.finditer(head))) == 1:
-        return pat.sub(lambda m: m.group(1) + f"<Val>{value}</Val>", head, count=1) + tail
-    return pat.sub(lambda m: m.group(1) + f"<Val>{value}</Val>", block_text, count=1)
+        return pat.sub(lambda m: m.group(1) + f"<Val>{escaped}</Val>", head, count=1) + tail
+    return pat.sub(lambda m: m.group(1) + f"<Val>{escaped}</Val>", block_text, count=1)
 
 
 def ensure_prop(block_text: str, prop_name: str, value: str) -> str:
     if re.search(r"<" + re.escape(prop_name) + r"(?:\s|>)", own_text(block_text)):
         return set_prop(block_text, prop_name, value)
     nl = newline_of(block_text)
+    escaped = xml_escape_text(str(value))
     node = (
         f'<{prop_name} type="1">{nl}'
-        f"<Val>{value}</Val>{nl}"
+        f"<Val>{escaped}</Val>{nl}"
         f"<UILevel>0</UILevel>{nl}"
         f"</{prop_name}>{nl}"
     )
@@ -290,7 +323,7 @@ def set_link_attr(block_text: str, prop_name: str, source: str | None) -> str:
         source_clean = source.strip()
         if source_clean.count(".") < 1 or not source_clean.split(".", 1)[0]:
             raise UsageError(f"LinkAttr 源引用格式应为 组件.属性，收到: {source}")
-        link_tag = f"<LinkAttr>{source_clean}</LinkAttr>{nl}"
+        link_tag = f"<LinkAttr>{xml_escape_text(source_clean)}</LinkAttr>{nl}"
         ui_match = re.search(r"<UILevel\b", cleaned)
         if ui_match:
             cleaned = cleaned[: ui_match.start()] + link_tag + cleaned[ui_match.start() :]
@@ -372,6 +405,40 @@ def line_node(name: str, source: str, target: str, slot_type: str, coords: str, 
     return f'<Component name="{name}" type="2">{nl}{body}</Component>'
 
 
+def _parse_comp_box(blk: str) -> tuple[int, int, int, int] | None:
+    raw = get_prop(own_text(blk), "区域位置") or ""
+    m = re.fullmatch(r"\s*\((-?\d+)\s*,\s*(-?\d+)\)\s*,\s*\((-?\d+)\s*,\s*(-?\d+)\)\s*", raw)
+    if not m:
+        return None
+    x1, y1, x2, y2 = (int(m.group(i)) for i in range(1, 5))
+    if x2 <= x1 and y2 <= y1:
+        return None
+    return min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)
+
+
+def _auto_orthogonal_line_points(
+    comps: dict[str, str], send_ref: str, recv_ref: str
+) -> str | None:
+    send_comp = send_ref.split(":", 1)[0]
+    recv_comp = recv_ref.split(":", 1)[0]
+    sbox = _parse_comp_box(comps.get(send_comp, ""))
+    tbox = _parse_comp_box(comps.get(recv_comp, ""))
+    if sbox is None or tbox is None:
+        return None
+    sx1, sy1, sx2, sy2 = sbox
+    tx1, ty1, tx2, ty2 = tbox
+    if tx1 <= sx2:
+        return None
+    sy_mid = (sy1 + sy2) // 2
+    ty_mid = (ty1 + ty2) // 2
+    if sy_mid == ty_mid:
+        raw = f"2,({sx2},{sy_mid}),({tx1},{ty_mid}),"
+    else:
+        mx = (sx2 + tx1) // 2
+        raw = f"4,({sx2},{sy_mid}),({mx},{sy_mid}),({mx},{ty_mid}),({tx1},{ty_mid}),"
+    return check_line_points(raw)
+
+
 def check_line_points(raw: str) -> str:
     if not re.fullmatch(r"\s*\d+\s*,(?:\s*\(-?\d+\s*,\s*-?\d+\)\s*,?)+\s*", raw):
         raise UsageError(f"连线坐标格式应为 n,(x1,y1),(x2,y2),...，收到: {raw}")
@@ -394,6 +461,9 @@ def validate_text(text: str, *, strict: bool = True) -> ValidationReport:
     errors: list[str] = []
     warnings: list[str] = []
 
+    syntax_errors = _check_xml_text_syntax(text)
+    errors.extend(syntax_errors)
+
     verify_matches = list(VERIFY_RE.finditer(text))
     if len(verify_matches) != 1:
         errors.append(f"VerifyFileLen 标签数量异常: {len(verify_matches)}")
@@ -409,7 +479,16 @@ def validate_text(text: str, *, strict: bool = True) -> ValidationReport:
         comps = top_component_map(text)
     except ValidationError as exc:
         errors.append(str(exc))
-        return ValidationReport(False, tuple(errors), tuple(warnings), {"components": 0})
+        return ValidationReport(
+            False,
+            tuple(errors),
+            tuple(warnings),
+            {
+                "components": 0,
+                "syntax_valid": False,
+                "mvp_structure_valid": False,
+            },
+        )
 
     if "组件管理器" not in comps:
         errors.append("缺少根组件 组件管理器")
@@ -450,10 +529,13 @@ def validate_text(text: str, *, strict: bool = True) -> ValidationReport:
         slots_by_comp = {name: dict(child_blocks(blk)) for name, blk in comps.items()}
         for name, blk in comps.items():
             own = own_text(blk)
-            for prop in ("图像处理对象列表", "工具列表"):
+            for prop in ("图像处理对象列表", "工具列表", "结果图像显示工具列表"):
                 for tool_name in get_list(own, prop):
                     if tool_name not in comps:
                         errors.append(f"{name}.{prop} 引用了不存在的工具: {tool_name}")
+            sel_disp = (get_prop(own, "选择结果显示图像工具") or "").strip()
+            if sel_disp and sel_disp not in ("请选择图像工具", "无") and sel_disp not in comps:
+                errors.append(f"{name}.选择结果显示图像工具 引用了不存在的工具: {sel_disp}")
 
             if name.startswith("检测结果综合-"):
                 cnt_raw = get_prop(own, "输入槽位个数")
@@ -533,6 +615,8 @@ def validate_text(text: str, *, strict: bool = True) -> ValidationReport:
         "components": len(comps),
         "verify_stored": stored_len,
         "verify_calc": calc_len,
+        "syntax_valid": not syntax_errors,
+        "mvp_structure_valid": not errors,
         "libraries": get_list(comps["组件管理器"], "已使用的库文件") if "组件管理器" in comps else [],
         "canvas_components": get_list(comps["组件管理器"], "工程界面的组件") if "组件管理器" in comps else [],
     }
@@ -572,6 +656,148 @@ def fingerprint(path: Path) -> dict[str, Any]:
         "size": len(raw),
         "mtime_ns": path.stat().st_mtime_ns,
     }
+
+
+_LOCK_DIRNAME = ".locks"
+_LOCK_TIMEOUT_S = 10.0
+_LOCK_POLL_S = 0.05
+_THREAD_LOCKS: dict[str, threading.Lock] = {}
+_THREAD_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_dir() -> Path:
+    """Machine-level lock directory shared by every ``--state-dir``.
+
+    The lock is keyed by the resolved project path, which only excludes
+    concurrent writers when all of them share one lock directory; putting it
+    under ``backup_root`` gave each state dir its own private lock.
+    """
+    return Path.home() / ".vision_cli" / _LOCK_DIRNAME
+
+
+def _lock_name_for(path: Path) -> str:
+    resolved = str(path.resolve()).casefold()
+    digest = hashlib.sha1(resolved.encode("utf-8", errors="replace")).hexdigest()[:16]
+    safe = re.sub(r"[^0-9A-Za-z_.-]+", "_", path.stem).strip("_") or "project"
+    return f"{safe}_{digest}.lock"
+
+
+def _lock_fd(fd: int) -> None:
+    """Take a non-blocking OS-level exclusive lock; raise OSError when contended."""
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_fd(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _read_lock_info_fd(fd: int) -> dict[str, Any]:
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        raw = os.read(fd, 4096)
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_lock_info(fd: int, path: Path) -> None:
+    info = {
+        "pid": os.getpid(),
+        "host": socket.gethostname(),
+        "path": str(path),
+        "created": datetime.now().isoformat(timespec="seconds"),
+        "time": time.time(),
+    }
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.ftruncate(fd, 0)
+        os.write(fd, json.dumps(info, ensure_ascii=False).encode("utf-8"))
+        os.fsync(fd)
+    except OSError:
+        pass
+
+
+@contextmanager
+def project_write_lock(
+    path: Path,
+    *,
+    timeout: float = _LOCK_TIMEOUT_S,
+) -> Iterator[Path]:
+    """Cross-process exclusive write lock for one project, keyed by resolved path.
+
+    The lock file lives in a machine-level ``~/.vision_cli/.locks`` directory so
+    that two CLIs pointed at the same project with different ``--state-dir``
+    values still contend on one lock. OS-level byte-range locks (``msvcrt`` on
+    Windows, ``flock`` on POSIX) are released automatically by the kernel when a
+    process exits, so a crashed holder cannot leave an unsafe stale lock behind.
+    Lock files are intentionally never unlinked (unlinking a lock file while a
+    waiter holds an open handle can create two independent locks).
+    """
+    lock_dir = _lock_dir()
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / _lock_name_for(path)
+    key = str(lock_path.resolve()).casefold()
+
+    with _THREAD_LOCKS_GUARD:
+        thread_lock = _THREAD_LOCKS.setdefault(key, threading.Lock())
+
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    if not thread_lock.acquire(timeout=max(0.0, float(timeout))):
+        raise ConflictError(
+            f"工程文件写入锁被本进程其他线程占用: {path}",
+            details={"lock_file": str(lock_path), "path": str(path), "timeout_s": timeout},
+        )
+
+    fd: int | None = None
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR)
+        while True:
+            try:
+                _lock_fd(fd)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    holder = _read_lock_info_fd(fd)
+                    raise ConflictError(
+                        f"工程文件写入锁被其他进程占用: {path}",
+                        details={
+                            "lock_file": str(lock_path),
+                            "path": str(path),
+                            "timeout_s": timeout,
+                            "holder": holder or None,
+                        },
+                    )
+                time.sleep(min(_LOCK_POLL_S, max(0.001, deadline - time.monotonic())))
+        _write_lock_info(fd, path)
+        yield lock_path
+    finally:
+        if fd is not None:
+            try:
+                _unlock_fd(fd)
+            except Exception:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        thread_lock.release()
 
 
 def unique_backup_dir(backup_root: Path, tag: str) -> Path:
@@ -679,13 +905,19 @@ class ProjectDocument:
         blk = src_comps[from_instance]
         new_blk = blk.replace(f'<Component name="{from_instance}"', f'<Component name="{new_name}"', 1)
         if from_text is not None:
-            for list_prop in ("图像处理对象列表", "工具列表"):
+            # Strip donor-project LinkAttr bindings so clones don't carry dangling cross-project refs.
+            new_blk = re.sub(r"[ \t]*<LinkAttr>[\s\S]*?</LinkAttr>\r?\n?", "", new_blk)
+            for list_prop in ("图像处理对象列表", "工具列表", "结果图像显示工具列表"):
                 if f"<{list_prop}" in own_text(new_blk):
                     new_blk = set_list(new_blk, list_prop, [])
+            if "<选择结果显示图像工具" in own_text(new_blk):
+                new_blk = set_own_prop(new_blk, "选择结果显示图像工具", "")
             for slot_name, slot_blk in child_blocks(new_blk):
                 if "<接收槽位列表" in own_text(slot_blk):
                     cleared_slot = set_list(slot_blk, "接收槽位列表", [])
                     new_blk = new_blk.replace(slot_blk, cleared_slot, 1)
+            if comp_type == "C语言脚本组件" and "<组件源代码文件" in own_text(new_blk):
+                new_blk = set_own_prop(new_blk, "组件源代码文件", "")
         if comp_type == "WebApi服务" and "<启动服务" not in own_text(new_blk):
             new_blk = ensure_prop(new_blk, "启动服务", "true")
 
@@ -732,12 +964,12 @@ class ProjectDocument:
         canvas = [x for x in get_list(mgr, "工程界面的组件") if x != name]
         self._replace_block("组件管理器", set_list(mgr, "工程界面的组件", canvas))
 
-        m = INST_RE.match(name)
-        if m and m.group(1) in self._comps():
-            typ = m.group(1)
-            fab = self._comps()[typ]
-            made = [x for x in get_list(fab, "创建的组件") if x != name]
-            self._replace_block(typ, set_list(fab, "创建的组件", made))
+        for cname, fab in list(self._comps().items()):
+            own = own_text(fab)
+            if "<创建的组件" in own:
+                made = get_list(own, "创建的组件")
+                if name in made:
+                    self._replace_block(cname, set_list(fab, "创建的组件", [x for x in made if x != name]))
 
         dangling = _dangling_references(self.text, name)
         if dangling and not force:
@@ -830,6 +1062,27 @@ class ProjectDocument:
             from_instance=from_instance,
             canvas=False,
         )
+        if from_text is not None:
+            t_blk = self._comps().get(tool_name, "")
+            t_own = own_text(t_blk)
+            if tool_type == "C语言脚本对象" or "<组件源代码文件" in t_own:
+                slot_blk = dict(child_blocks(blk)).get("图像接收槽", "")
+                w_str = get_prop(own_text(slot_blk), "图像宽度") if slot_blk else None
+                h_str = get_prop(own_text(slot_blk), "图像高度") if slot_blk else None
+                if w_str and h_str and w_str.isdigit() and h_str.isdigit() and int(w_str) > 0 and int(h_str) > 0:
+                    if "<区域位置" in t_own:
+                        self.set_component_prop(tool_name, "区域位置", f"(0,0),({int(w_str)},{int(h_str)})")
+                for clr_key, clr_val in (
+                    ("组件源代码文件", ""),
+                    ("文字源属性", ""),
+                    ("显示文字", "false"),
+                    ("文字内容", ""),
+                    ("保存路径", ""),
+                ):
+                    if f"<{clr_key}" in t_own:
+                        self.set_component_prop(tool_name, clr_key, clr_val)
+                if (get_prop(t_own, "输出图像") or "").strip() == "用户自绘图形":
+                    self.set_component_prop(tool_name, "输出图像", "图像处理结果")
         det_blk = self._comps()[detector]
         tools = get_list(own_text(det_blk), "图像处理对象列表")
         self._replace_block(detector, set_list(det_blk, "图像处理对象列表", tools + [tool_name]))
@@ -885,10 +1138,17 @@ class ProjectDocument:
         blk = self._comps().get(detector)
         if blk is None:
             raise UsageError(f"检测器不存在: {detector}")
-        tools = get_list(own_text(blk), "图像处理对象列表")
+        own = own_text(blk)
+        tools = get_list(own, "图像处理对象列表")
         if tool_name not in tools:
             raise UsageError(f"{detector} 未挂载工具 {tool_name}")
-        self._replace_block(detector, set_list(blk, "图像处理对象列表", [t for t in tools if t != tool_name]))
+        new_blk = set_list(blk, "图像处理对象列表", [t for t in tools if t != tool_name])
+        if "<结果图像显示工具列表" in own:
+            disp_list = [t for t in get_list(own, "结果图像显示工具列表") if t != tool_name]
+            new_blk = set_list(new_blk, "结果图像显示工具列表", disp_list)
+        if "<选择结果显示图像工具" in own and (get_prop(own, "选择结果显示图像工具") or "").strip() == tool_name:
+            new_blk = set_own_prop(new_blk, "选择结果显示图像工具", "")
+        self._replace_block(detector, new_blk)
         self.actions.append(f"摘除工具: {detector}.图像处理对象列表 -= {tool_name}")
         if purge and tool_name in self._comps():
             self.remove_component(tool_name, force=force)
@@ -1023,7 +1283,11 @@ class ProjectDocument:
             return existing
 
         if points is None:
-            raise UsageError(f"新建连线 {send_ref} -> {recv_ref} 必须提供 --points 正交坐标")
+            points = _auto_orthogonal_line_points(comps, send_ref, recv_ref)
+        if points is None:
+            raise UsageError(
+                f"新建连线 {send_ref} -> {recv_ref} 无法自动生成左向右正交连线，请显式传入 --points \"n,(x1,y1),(x2,y2),...\""
+            )
 
         if "槽位连接线" not in comps:
             if not factory_from:
@@ -1095,24 +1359,26 @@ class ProjectDocument:
                 "backup_dir": None,
             }
 
-        assert_no_holders()
-        if not self.is_new:
-            if self.baseline is not None and read_text(self.path) != self.baseline:
-                raise ConflictError("工程文件在读取后已被外部修改，已中止写入")
-            backup_dir_path, expected_fp = backup_file(self.path, backup_root, self.path.stem)
-            if fingerprint(self.path) != expected_fp:
-                raise ConflictError("备份后文件发生外部变动，已中止写入")
-        elif self.path.exists():
-            raise ConflictError(f"目标工程已存在，拒绝覆盖: {self.path}")
+        with project_write_lock(self.path):
 
-        atomic_write_bytes(self.path, final_text.encode("utf-8"))
-        on_disk = read_text(self.path)
-        post = validate_text(on_disk, strict=strict)
-        if not post.ok:
-            raise ValidationError(
-                "写盘后复检失败，请从备份恢复:\n  " + "\n  ".join(post.errors),
-                details={"backup_dir": str(backup_dir_path) if backup_dir_path else None},
-            )
+            assert_no_holders()
+            if not self.is_new:
+                if self.baseline is not None and read_text(self.path) != self.baseline:
+                    raise ConflictError("工程文件在读取后已被外部修改，已中止写入")
+                backup_dir_path, expected_fp = backup_file(self.path, backup_root, self.path.stem)
+                if fingerprint(self.path) != expected_fp:
+                    raise ConflictError("备份后文件发生外部变动，已中止写入")
+            elif self.path.exists():
+                raise ConflictError(f"目标工程已存在，拒绝覆盖: {self.path}")
+
+            atomic_write_bytes(self.path, final_text.encode("utf-8"))
+            on_disk = read_text(self.path)
+            post = validate_text(on_disk, strict=strict)
+            if not post.ok:
+                raise ValidationError(
+                    "写盘后复检失败，请从备份恢复:\n  " + "\n  ".join(post.errors),
+                    details={"backup_dir": str(backup_dir_path) if backup_dir_path else None},
+                )
         self.text = final_text
         self.baseline = on_disk
         self.is_new = False
@@ -1149,9 +1415,11 @@ def _dangling_references(text: str, name: str) -> list[str]:
         own = own_text(blk)
         if comp_name == "组件管理器" and name in get_list(own, "工程界面的组件"):
             hits.append(f"界面: 组件管理器.工程界面的组件 含 {name}")
-        for prop in ("图像处理对象列表", "工具列表"):
+        for prop in ("图像处理对象列表", "工具列表", "结果图像显示工具列表"):
             if name in get_list(own, prop):
                 hits.append(f"列表: {comp_name}.{prop} 含 {name}")
+        if (get_prop(own, "选择结果显示图像工具") or "").strip() == name:
+            hits.append(f"显示工具: {comp_name}.选择结果显示图像工具 = {name}")
         if re.fullmatch(r"槽位连接线-\d+", comp_name):
             for prop in ("发送槽位", "接收槽位"):
                 v = get_prop(own, prop) or ""
