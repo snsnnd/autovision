@@ -3240,6 +3240,17 @@ def algo_auto_tune(
             "validation": validation,
             "test": test_result,
             "apply": apply_result,
+            "write_state": (
+                "unknown" if apply_failed
+                else ("verified" if apply_result and apply_result.get("applied") else "unchanged")
+            ),
+            "scope_states": {
+                "runtime": (
+                    "unknown" if apply_failed
+                    else ("verified" if apply_result and apply_result.get("applied") else "unchanged")
+                ),
+                "disk": "verified",
+            },
             "pareto_enabled": pareto_enabled,
             "pareto_front": pareto_front,
             "execution_mode": "native_session" if used_session else "unavailable",

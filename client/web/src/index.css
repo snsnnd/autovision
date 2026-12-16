@@ -1,46 +1,13 @@
-@import "tailwindcss";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
 
-:root {
-  --shell-bg: #e9eaee;
-  --rail-bg: #f6f7f9;
-  --rail-active: #e7e9ef;
-  --surface-card: #ffffff;
-  --surface-subtle: #f8f9fb;
-  --border-hairline: #eff0f4;
-  --border-control: #d7dae0;
-  --text-primary: #111827;
-  --text-secondary: #6b7280;
-  --text-muted: #9ca3af;
-  --accent-bg: #eef4ff;
-  --accent-border: #3b82f6;
-  --accent-text: #1d4ed8;
-  --shadow-sheet: 0 12px 36px rgba(15, 23, 42, 0.065), 0 1px 3px rgba(15, 23, 42, 0.035);
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03);
-}
-
-html,
-body,
-#root {
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
-  background: var(--shell-bg);
-  color: var(--text-primary);
-  overflow: hidden;
-  user-select: none;
-}
-
-.selectable-text,
-pre,
-code,
-input,
-textarea {
-  user-select: text;
-}
-
-.font-mono-code {
-  font-family: "JetBrains Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
+@layer base {
+  body {
+    font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    background-color: #f3f3f0;
+    color: #18181b;
+  }
 }
 
 ::-webkit-scrollbar {
@@ -48,29 +15,11 @@ textarea {
   height: 6px;
 }
 
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
 ::-webkit-scrollbar-thumb {
-  background: rgba(17, 24, 39, 0.13);
+  background: #d4d4d8;
   border-radius: 9999px;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(17, 24, 39, 0.25);
-}
-
-.surface-sheet {
-  background: var(--surface-card);
-  border: 1px solid rgba(15, 23, 42, 0.055);
-  border-radius: 16px;
-  box-shadow: var(--shadow-sheet);
-}
-
-.surface-subcard {
-  background: var(--surface-card);
-  border: 1px solid #e7e9ee;
-  border-radius: 12px;
-  box-shadow: var(--shadow-card);
+::-webkit-scrollbar-track {
+  background: transparent;
 }

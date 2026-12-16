@@ -1301,6 +1301,7 @@ class VcliDaemonServer:
         request id keeps the legacy SSE stream working unchanged.
         """
         from . import cli as cli_mod
+        from .envelope import attach_error_meta, attach_write_state
 
         if job_id is not None:
             validate_job_id(job_id)
@@ -1435,6 +1436,10 @@ class VcliDaemonServer:
                     }
                     if result.partial:
                         env["partial"] = True
+                    attach_write_state(
+                        env, operation=op, data=res_data, returncode=rc,
+                        argv=list(argv or []),
+                    )
                     text_out = result.text
                 except CliError as exc:
                     env = {
@@ -1448,8 +1453,19 @@ class VcliDaemonServer:
                     }
                     if exc.partial:
                         env["partial"] = True
-                    if getattr(exc, "retryable", None) is not None:
-                        env["retryable"] = bool(exc.retryable)
+                    attach_error_meta(
+                        env,
+                        code=env.get("code"),
+                        retryable=getattr(exc, "retryable", None),
+                    )
+                    attach_write_state(
+                        env,
+                        operation=op,
+                        data=exc.details,
+                        returncode=exc.returncode,
+                        error_type=type(exc).__name__,
+                        argv=list(argv or []),
+                    )
                     text_out = str(exc)
                 except Exception as exc:
                     env = {
@@ -1460,6 +1476,15 @@ class VcliDaemonServer:
                         "data": {"exception_type": type(exc).__name__},
                         "error": f"{type(exc).__name__}: {exc}",
                     }
+                    attach_error_meta(env, code="INTERNAL_ERROR")
+                    attach_write_state(
+                        env,
+                        operation=op,
+                        data={"exception_type": type(exc).__name__},
+                        returncode=5,
+                        error_type=type(exc).__name__,
+                        argv=list(argv or []),
+                    )
                     text_out = f"{type(exc).__name__}: {exc}"
                 finally:
                     sys.stdin = old_stdin

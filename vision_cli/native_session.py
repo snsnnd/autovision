@@ -248,7 +248,7 @@ class NativeSession:
         remaining = limit - time.monotonic()
         if remaining <= 0 or not self._lock.acquire(timeout=remaining):
             # Do not kill somebody else's in-flight request on lock timeout.
-            raise self._error("bridge_timeout", "Session request deadline expired waiting for lock", op,
+            raise self._error("BRIDGE_TIMEOUT", "Session request deadline expired waiting for lock", op,
                               stage="lock", request_sent=False, outcome_unknown=False)
 
     def open(self, *, timeout: float | None = None, deadline: float | None = None) -> dict[str, Any]:
@@ -261,7 +261,7 @@ class NativeSession:
                 # Keep callers from mutating the cached handshake.
                 return json.loads(json.dumps(self._open_response))
             if self._state != "new":
-                raise self._error("bridge_session_closed" if self._state == "closed" else "bridge_session_broken",
+                raise self._error("BRIDGE_SESSION_CLOSED" if self._state == "closed" else "BRIDGE_SESSION_BROKEN",
                                   "Call reset() explicitly to start a fresh worker", "session-open")
             return self._start(limit)
         finally:
@@ -272,15 +272,15 @@ class NativeSession:
             return list(self._command)
         bridge = native_client.find_native_bridge(self.cfg)
         if bridge is None and not self._injected_factory:
-            raise self._error("bridge_not_found", "Native bridge executable was not found", "session-open")
+            raise self._error("BRIDGE_NOT_FOUND", "Native bridge executable was not found", "session-open")
         if not self._serve_supported and not self._injected_factory:
-            raise self._error("bridge_serve_unsupported",
+            raise self._error("BRIDGE_SERVE_UNSUPPORTED",
                               "The bundled C++ bridge has no serve protocol. Supply a compatible worker "
                               "command, or explicitly assert serve_supported for a verified build.",
                               "session-open", capabilities={"serve": False}, bridge=str(bridge))
         if self.local:
             if bridge is None:
-                raise self._error("bridge_not_found", "本地 serve 需要 mvp_bridge.exe", "session-open")
+                raise self._error("BRIDGE_NOT_FOUND", "本地 serve 需要 mvp_bridge.exe", "session-open")
             exe = native_client._ensure_local_sandbox(self.cfg, bridge)
             self._cwd = str(exe.parent)
             return [str(exe), "serve", "--local"]
@@ -312,7 +312,7 @@ class NativeSession:
         except (OSError, ValueError) as exc:
             self._state = "broken"
             self._dispose(abort=True)
-            raise self._error("bridge_start_failed", str(exc), "session-open") from exc
+            raise self._error("BRIDGE_START_FAILED", str(exc), "session-open") from exc
         try:
             response = self._exchange("session-open", {}, limit)
         except BaseException:
@@ -329,7 +329,7 @@ class NativeSession:
             self._crash_counter += 1
             self._state = "broken"
             self._dispose(abort=True)
-            raise self._error("bridge_crashed", "Native worker exited unexpectedly", op,
+            raise self._error("BRIDGE_CRASHED", "Native worker exited unexpectedly", op,
                               returncode=returncode, request_sent=False, outcome_unknown=False)
 
     def request(self, op: str, *, timeout: float | None = None,
@@ -367,7 +367,7 @@ class NativeSession:
         except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
             raise UsageError(f"Worker args must be JSON serializable: {exc}") from exc
         if time.monotonic() >= limit:
-            raise self._error("bridge_timeout", "Request deadline expired before send", op,
+            raise self._error("BRIDGE_TIMEOUT", "Request deadline expired before send", op,
                               id=request_id, stage="send", request_sent=False, outcome_unknown=False)
         result_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
         worker = self._worker
@@ -393,14 +393,14 @@ class NativeSession:
         try:
             kind, raw = result_queue.get(timeout=max(0.0, limit - time.monotonic()))
         except queue.Empty:
-            self._break("bridge_timeout", "Native worker response deadline expired", op, request_id,
+            self._break("BRIDGE_TIMEOUT", "Native worker response deadline expired", op, request_id,
                         stage="io")
         except BaseException:
             self._state = "broken"
             self._dispose(abort=True)
             raise
         if kind == "io_error" or raw == b"":
-            self._break("bridge_crashed", "Native worker pipe closed or failed", op, request_id,
+            self._break("BRIDGE_CRASHED", "Native worker pipe closed or failed", op, request_id,
                         io_error=raw if kind == "io_error" else None)
         try:
             response = self._parse_response(raw, request_id, op)
@@ -446,7 +446,7 @@ class NativeSession:
 
     def _break(self, code: str, message: str, op: str, request_id: int, **details: Any) -> None:
         returncode = self._worker.poll()
-        if code == "bridge_crashed":
+        if code == "BRIDGE_CRASHED":
             self._crash_counter += 1
         self._state = "broken"
         self._dispose(abort=True)

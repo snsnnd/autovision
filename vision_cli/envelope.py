@@ -330,6 +330,99 @@ def _attach_evidence(
     return path
 
 
+_MUTATING_CACHE: dict[str, bool | None] = {}
+
+
+def _mutating_of(operation: str) -> bool | None:
+    """Static registry lookup; ``None`` when the operation is unknown."""
+    if operation in _MUTATING_CACHE:
+        return _MUTATING_CACHE[operation]
+    if operation == "cli.parse":
+        _MUTATING_CACHE[operation] = False  # nothing ran, so nothing was written
+        return False
+    try:
+        from .command_registry import COMMAND_REGISTRY
+
+        spec = COMMAND_REGISTRY.get(operation)
+        value: bool | None = None if spec is None else spec.mutating
+    except Exception:
+        value = None
+    _MUTATING_CACHE[operation] = value
+    return value
+
+
+def attach_write_state(
+    payload: dict[str, Any],
+    *,
+    operation: str,
+    data: Mapping[str, Any],
+    returncode: int,
+    error_type: str | None = None,
+    argv: list[str] | None = None,
+) -> None:
+    """Add the five-state ``write_state``; never overwrites an explicit value."""
+    from .write_semantics import (
+        MISMATCH,
+        UNCHANGED,
+        UNKNOWN,
+        derive_write_state,
+        scope_states_from_tier,
+    )
+
+    state = derive_write_state(
+        returncode=returncode,
+        data=data,
+        mutating=_mutating_of(operation),
+        error_type=error_type,
+        partial=bool(payload.get("partial")),
+    )
+    if state and "write_state" not in payload:
+        payload["write_state"] = state
+
+    target = payload.get("data")
+    # Derive scopes for every mutating command; explicit values always win.
+    if isinstance(target, dict) and "scope_states" not in target:
+        scopes = scope_states_from_tier(target.get("effect_tier"))
+        if scopes:
+            if state in (MISMATCH, UNKNOWN):
+                scopes = dict.fromkeys(scopes, state)
+            target["scope_states"] = scopes
+
+    # A preview is one flag short of doing the work: hand agents the command
+    # they need instead of making them reconstruct it.
+    if (
+        argv
+        and state == UNCHANGED
+        and isinstance(target, dict)
+        and target.get("effect_tier") == "previewed"
+        and "--apply" not in argv
+        and "next" not in payload
+    ):
+        payload["next"] = {"argv": [*argv, "--apply"], "reason": "apply_preview"}
+
+
+def attach_error_meta(
+    payload: dict[str, Any],
+    *,
+    code: object,
+    retryable: bool | None = None,
+) -> None:
+    """Canonicalise ``code`` and add ``owner``/``retryable`` to a failure receipt.
+
+    Unknown codes collapse to ``INTERNAL_ERROR`` with the raw value preserved in
+    ``unknown_code``. An explicit ``retryable`` (e.g. HTTP 429/5xx) wins over the
+    table default.
+    """
+    from .error_codes import describe
+
+    name, entry, unknown = describe(code)
+    payload["code"] = name
+    if unknown is not None:
+        payload["unknown_code"] = unknown
+    payload["owner"] = entry.owner
+    payload["retryable"] = entry.retryable if retryable is None else bool(retryable)
+
+
 def run_command(
     operation: str,
     as_json: bool,
@@ -384,6 +477,10 @@ def run_command(
                 phase=rec_phase,
             ) is not None:
                 rec_data = payload["data"]
+            attach_write_state(
+                payload, operation=operation, data=rec_data, returncode=rc,
+                argv=list(argv or []),
+            )
         if rc == 0 and quiet:
             # Successful output is intentionally silent; the exit code is unchanged.
             pass
@@ -399,6 +496,10 @@ def run_command(
                 }
                 if result.partial:
                     payload["partial"] = True
+                attach_write_state(
+                    payload, operation=operation, data=rec_data, returncode=rc,
+                    argv=list(argv or []),
+                )
             out_bytes = emit_json(payload, compact=compact_json, fields=fields)
         else:
             if result.text:
@@ -430,10 +531,21 @@ def run_command(
             payload["transport"] = exc.transport
         if getattr(exc, "source", None):
             payload["source"] = exc.source
-        if getattr(exc, "retryable", None) is not None:
-            payload["retryable"] = bool(exc.retryable)
+        attach_error_meta(
+            payload,
+            code=payload.get("code"),
+            retryable=getattr(exc, "retryable", None),
+        )
         if exc.partial:
             payload["partial"] = True
+        attach_write_state(
+            payload,
+            operation=operation,
+            data=exc.details,
+            returncode=exc.returncode,
+            error_type=type(exc).__name__,
+            argv=list(argv or []),
+        )
         if _attach_evidence(
             payload,
             evidence_cfg=evidence_cfg,

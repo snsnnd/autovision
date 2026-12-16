@@ -90,6 +90,14 @@ jobs_dir
 
 判断命令是否成功必须同时检查 `returncode`，判断修改是否生效必须检查 `data.applied`/`data.effect_tier`：`ok=true` 只表示命令执行完成，不代表改动已落盘或写入宿主。
 
+信封还可能携带顶层 `write_state`，取值为 `unchanged` / `verified` / `rejected` / `mismatch` / `unknown`，用于回答"这次到底改没改"。它由 `effect_tier`、`applied`、命令是否 `mutating` 与错误类型统一推导，不改动 `applied`/`effect_tier` 的原语义；直连 CLI、daemon RPC 与客户端 bridge 三条路径给出同一结论。判定口径见 [写入语义契约](../contracts/write-semantics.md)。
+
+参数解析失败（`operation: "cli.parse"`）的回执不只给英文原文：`data` 带 `issue`（`missing_required` / `unrecognized_arguments` / `invalid_choice`）、`domain`、`action`，缺参时给 `missing` 列表，并附 `write_state=unchanged`，Agent 可直接补齐参数重试。
+
+失败回执统一带 `code` / `owner` / `retryable`：`code` 只取 [错误码契约](../contracts/error-codes.md) 中的标准码，表外值降级为 `INTERNAL_ERROR` 并把原值放进 `unknown_code`；`owner` 指出该由谁处理；`retryable` 默认取表值，命令的显式判定（如 Hub HTTP 429/5xx）优先。该元数据由异常与解析失败路径附加；handler 直接返回非零 `CommandResult` 的路径目前未使用，若将来使用需接入 `attach_error_meta()`。
+
+预览类回执（`effect_tier="previewed"`）还带顶层 `next`：`{"argv": [...], "reason": "apply_preview"}`，即真正执行所需的完整命令；已执行的写不回带 `next`。
+
 ## 3. JSON 输出契约
 
 所有命令处理器返回 `CommandResult`：
@@ -131,7 +139,7 @@ ok
 returncode
 operation
 phase
-code        （标准错误码，如 VALIDATION_ERROR / NATIVE_SHAPE_UNSUPPORTED / bridge_timeout）
+code        （标准错误码，如 VALIDATION_ERROR / NATIVE_SHAPE_UNSUPPORTED / bridge_timeout；全集与可重试语义见 [错误码契约](../contracts/error-codes.md)）
 data
 error
 partial
@@ -198,6 +206,8 @@ python -m vision_cli comp set demo "组件-3.属性=值" --apply --json
 - `effect_tier="applied_to_host_runtime_queued_persist"`（`persist_queued=true`）：`attr set --persist` 已写入宿主内存并排入待持久化计划，将在 `host stop` 时自动落盘。
 
 `workspace create` 同样默认 preview，仅 `create --apply` 才从 split 源或 inventory 物化；同内容幂等保留，不同内容拒绝覆盖。`workspace verify/status` 是只读检查，其 `applied=false` 表示本次未写入，不代表工作区从未创建。具体字段、核心接口与无 Hub / host activate 边界见 [workspace.md](workspace.md)。
+
+`effect_tier` / `applied` 到写入结论（`Unchanged`/`Verified`/`Rejected`/`Mismatch`/`Unknown`）的完整映射、铁律与待改造项见 [写入语义契约](../contracts/write-semantics.md)；逐用例证据见 [验收台账](../acceptance/README.md)。
 
 ```json
 "data": {

@@ -235,7 +235,7 @@
 | `tool list` | `tool.list` | 列出检测器工具链 |
 | `tool move` | `tool.move` | 调整工具在检测器中的执行顺序 |
 | `tool set` | `tool.set` | 单个或批量修改工具参数 |
-| `ui` | `ui.launch` | 启动 VisionCLI Studio 原生桌面控制台（PySide6 WebEngine） |
+| `ui` | `ui.launch` | 启动 AutoVision IPC Edge 桌面控制台（PySide6 WebEngine） |
 | `upgrade` | `upgrade.run` | 从本地 zip 或 Hub Release 下载并执行中断安全的 vcli 升级（默认预览；--apply 需管理员） |
 | `watch run` | `watch.run` | 前台循环监视工程变化，供 daemon/Runner 托管；支持 --once/--max-scans，Ctrl-C 优雅退出 |
 | `watch scan` | `watch.scan` | 执行一次外部变更扫描并写出 before/after 快照、diff 与 external.change 事件（mutating） |

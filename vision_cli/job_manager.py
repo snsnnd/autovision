@@ -315,10 +315,17 @@ class JobManager:
         self.store.on_removed = self._forget_snapshots
         self.event_bus = event_bus
         self.lease_ttl_s = max(0.0, float(lease_ttl_s))
-        self.transient_error_codes = frozenset(
+        from .error_codes import canonical
+
+        self._canonical_code = canonical
+        source_codes = (
             DEFAULT_TRANSIENT_ERROR_CODES
             if transient_error_codes is None
             else {str(item) for item in transient_error_codes}
+        )
+        # Normalise both sides so a legacy lowercase code still matches.
+        self.transient_error_codes = frozenset(
+            canonical(code) or str(code) for code in source_codes
         )
         self._clock = clock
         self._wall_clock = wall_clock
@@ -1084,7 +1091,7 @@ class JobManager:
         if returncode != 0:
             code = _error_code(summary)
             max_retries = _safe_int(job.get("max_retries"), 0)
-            if code in self.transient_error_codes and attempt <= max_retries:
+            if self._canonical_code(code) in self.transient_error_codes and attempt <= max_retries:
                 retry_at = _utc_iso()
                 attempts[-1]["status"] = "retry"
                 self.store.append_event(

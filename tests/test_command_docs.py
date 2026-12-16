@@ -1,9 +1,18 @@
-"""Generated command indexes must stay in sync with the static registry."""
+"""Generated indexes, capability docs and the acceptance ledger stay in sync.
+
+Three invariants are enforced here:
+
+* generated command indexes match the static registry;
+* every registry domain appears in the capability matrix of ``docs/cli/README.md``,
+  and every page/test referenced there exists;
+* every row of ``docs/acceptance/README.md`` binds a real test class and method.
+"""
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +28,19 @@ from vision_cli import command_registry as registry
 SCRIPT = ROOT / 'scripts' / 'generate_command_index.py'
 GENERATED = ROOT / 'docs' / 'cli' / 'commands.generated.md'
 SKILL_TOPIC = ROOT / 'skills' / 'vcli' / 'topics' / 'commands.md'
+CLI_README = ROOT / 'docs' / 'cli' / 'README.md'
+ACCEPTANCE_LEDGER = ROOT / 'docs' / 'acceptance' / 'README.md'
+WRITE_CONTRACT = ROOT / 'docs' / 'contracts' / 'write-semantics.md'
+MATRIX_HEADER = '## 能力页覆盖与验证状态'
+
+
+def _section(text: str, header: str) -> str:
+    start = text.find(header)
+    if start < 0:
+        raise AssertionError(f'missing section: {header}')
+    rest = text[start + len(header):]
+    end = rest.find('\n## ')
+    return rest if end < 0 else rest[:end]
 
 
 def _load_generator():
@@ -154,6 +176,71 @@ class GeneratedCommandDocsTests(unittest.TestCase):
             text=True, encoding='utf-8', errors='replace',
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class CapabilityDocCoverageTests(unittest.TestCase):
+    """Registry domains, capability pages and referenced tests must stay linked."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.text = CLI_README.read_text(encoding='utf-8')
+        cls.section = _section(cls.text, MATRIX_HEADER)
+
+    def test_every_registry_domain_has_a_capability_page(self) -> None:
+        domains = sorted({spec.domain for spec in registry.COMMAND_REGISTRY.values()})
+        missing = [domain for domain in domains if f'`{domain}`' not in self.section]
+        self.assertEqual(missing, [], f'undocumented domains: {missing}')
+
+    def test_no_capability_page_is_orphaned(self) -> None:
+        listed = set(re.findall(r'^\| \[([^\]]+\.md)\]', self.section, re.MULTILINE))
+        actual = {path.name for path in CLI_README.parent.glob('*.md') if path.name != 'README.md'}
+        self.assertEqual(sorted(actual - listed), [], 'pages missing from the matrix')
+
+    def test_capability_page_links_resolve(self) -> None:
+        rows = [line for line in self.section.splitlines() if line.startswith('| [')]
+        self.assertGreaterEqual(len(rows), 25)
+        for line in rows:
+            target = line.split('](')[1].split(')')[0]
+            with self.subTest(target=target):
+                self.assertTrue((CLI_README.parent / target).resolve().is_file(), target)
+
+    def test_referenced_test_files_exist(self) -> None:
+        paths = set(re.findall(r'`(tests/[A-Za-z0-9_./]+\.py)`', self.section))
+        self.assertGreaterEqual(len(paths), 20)
+        for relative in sorted(paths):
+            with self.subTest(test_file=relative):
+                self.assertTrue((ROOT / relative).is_file(), relative)
+
+    def test_contract_and_ledger_are_linked_from_the_index(self) -> None:
+        self.assertIn('../contracts/write-semantics.md', self.text)
+        self.assertIn('../acceptance/README.md', self.text)
+
+
+class AcceptanceLedgerTests(unittest.TestCase):
+    """Every acceptance row must point at a test that actually exists."""
+
+    REF = re.compile(r'`(tests/[A-Za-z0-9_./]+\.py)::([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)`')
+
+    def test_every_entry_binds_an_existing_test(self) -> None:
+        refs = self.REF.findall(ACCEPTANCE_LEDGER.read_text(encoding='utf-8'))
+        self.assertGreaterEqual(len(refs), 20)
+        for relative, class_name, method_name in refs:
+            with self.subTest(test=f'{relative}::{class_name}.{method_name}'):
+                source = (ROOT / relative).read_text(encoding='utf-8')
+                self.assertIn(f'class {class_name}', source)
+                self.assertIn(f'def {method_name}', source)
+
+    def test_ledger_keeps_an_explicit_unverified_boundary(self) -> None:
+        text = ACCEPTANCE_LEDGER.read_text(encoding='utf-8')
+        self.assertIn('## 未验证边界', text)
+        for token in ('真机', '相机', 'Hub', '管理员'):
+            self.assertIn(token, text)
+
+    def test_write_contract_declares_the_five_outcomes(self) -> None:
+        text = WRITE_CONTRACT.read_text(encoding='utf-8')
+        for outcome in ('Unchanged', 'Verified', 'Rejected', 'Mismatch', 'Unknown'):
+            self.assertIn(outcome, text)
+        self.assertIn('不得返回 `changed=false`', text)
 
 
 if __name__ == '__main__':

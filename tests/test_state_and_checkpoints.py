@@ -112,6 +112,7 @@ class StateAndCheckpointsTests(unittest.TestCase):
                 cfg, keep_backups=1, keep_checkpoints=1, keep_shares=1, keep_history=2, purge_replays=True, apply=False
             )
             self.assertFalse(gc_prev.data["applied"])
+            self.assertEqual(gc_prev.data["scope_states"], {"local": "unchanged"})
             self.assertGreater(gc_prev.data["items_count"], 0)
             self.assertTrue(rep.exists())
 
@@ -119,10 +120,16 @@ class StateAndCheckpointsTests(unittest.TestCase):
                 cfg, keep_backups=1, keep_checkpoints=1, keep_shares=1, keep_history=2, purge_replays=True, apply=True
             )
             self.assertTrue(gc_done.data["applied"])
+            self.assertEqual(gc_done.data["scope_states"], {"local": "verified"})
             self.assertEqual(len(list(cfg.backup_dir.iterdir())), 1)
             self.assertEqual(len(list((cfg.state_dir / "shares").iterdir())), 1)
             self.assertEqual(len(list((cfg.state_dir / "replays").iterdir())), 0)
             self.assertEqual(hs.compute_stats(cfg)["total_events"], 2)
+            # Preview must report the same reclaimable bytes as the real run,
+            # including the history bucket that is only truncated on --apply.
+            self.assertAlmostEqual(
+                gc_prev.data["reclaimed_bytes"], gc_done.data["reclaimed_bytes"], delta=2
+            )
             # Memos & saved flows remain intact!
             self.assertEqual(memo_dom.memo_list(cfg, project="ProjA").data["count"], 1)
             self.assertEqual(flow_dom.flow_list(cfg).data["count"], 1)

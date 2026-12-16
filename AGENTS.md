@@ -13,6 +13,7 @@
   - 离线写 XML / C 脚本 / `.mem` 挂载 / `flow` 宏默认仅预览（`previewed`），必须显式传 `--apply` 并经过持有进程检查（`assert_no_holders()`）、`baseline` 校验、备份与写后严格复检（`ProjectDocument.commit()`）。
   - C 脚本写入必须通过 `MVPScriptTest` 预编译校验（除非显式 `--no-verify`）。
   - 在线 `attr set` 必须通过读回校验；`collect` 严格遵守 Connect-Only 不启停运行中宿主。
+- **写入结论按五态**：写入/队列/部署的结论按 [docs/contracts/write-semantics.md](docs/contracts/write-semantics.md) 的 `Unchanged/Verified/Rejected/Mismatch/Unknown` 判定；无法证明目标未变更时不得声称未改动，`ok=true` 不等于写入成功。新增写命令须同步能力矩阵与 [验收台账](docs/acceptance/README.md)。
 
 ## 3. 环境与验证命令
 

@@ -295,6 +295,8 @@ class LiveTuneTests(unittest.TestCase):
         self.assertEqual(result.phase, "validation")
         self.assertTrue(result.partial)
         self.assertIn("回滚基线失败", result.error or "")
+        self.assertEqual(result.data["write_state"], "mismatch")
+        self.assertEqual(result.data["scope_states"], {"runtime": "mismatch"})
 
     def test_run_record_written_by_default_and_suppressed_by_flag(self) -> None:
         patchers, _state = self._runtime_mocks(count_by_lower={"80": "5", "100": "2"})

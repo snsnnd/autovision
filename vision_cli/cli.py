@@ -398,6 +398,51 @@ def _snap(cfg: RuntimeConfig, args: argparse.Namespace) -> CommandResult:
     )
 
 
+_GLOBAL_VALUE_FLAGS = frozenset({
+    "--fields", "--bin-dir", "--project-dir", "--state-dir", "--profile",
+    "--transport", "--execution", "--runtime-target", "--automation-rules",
+})
+
+
+def _positional_tokens(raw: list[str]) -> list[str]:
+    """Positional tokens only, skipping global flags and their values."""
+    tokens: list[str] = []
+    skip_next = False
+    for token in raw:
+        if skip_next:
+            skip_next = False
+            continue
+        if token in _GLOBAL_VALUE_FLAGS:
+            skip_next = True
+            continue
+        if token.startswith("-"):
+            continue
+        tokens.append(token)
+    return tokens
+
+
+def _parse_error_data(raw: list[str], text: str) -> dict[str, object]:
+    """Structure an argparse failure so agents can retry without parsing prose."""
+    data: dict[str, object] = {"issue": "parse_error"}
+    tokens = _positional_tokens(raw)
+    if tokens:
+        data["domain"] = tokens[0]
+    if len(tokens) > 1:
+        data["action"] = tokens[1]
+    marker = "the following arguments are required:"
+    if marker in text:
+        names = text.split(marker, 1)[1].strip().rstrip(".")
+        data["issue"] = "missing_required"
+        data["missing"] = [part.strip() for part in names.split(",") if part.strip()]
+    elif "unrecognized arguments:" in text:
+        names = text.split("unrecognized arguments:", 1)[1].strip()
+        data["issue"] = "unrecognized_arguments"
+        data["unrecognized"] = names.split()
+    elif "invalid choice:" in text:
+        data["issue"] = "invalid_choice"
+    return data
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_streams()
     raw = list(sys.argv[1:] if argv is None else argv)
@@ -423,14 +468,28 @@ def main(argv: list[str] | None = None) -> int:
         )
         if wants_json and code != 0:
             lines = parse_err.getvalue().strip().splitlines()
-            emit_json({
+            text = lines[-1] if lines else "参数解析失败"
+            payload = {
                 "ok": False,
                 "returncode": code,
                 "operation": "cli.parse",
                 "phase": "parse",
-                "data": {},
-                "error": lines[-1] if lines else "参数解析失败",
-            }, compact=compact_parse, fields=fields_parse)
+                "code": "USAGE_ERROR",
+                "data": _parse_error_data(raw, text),
+                "error": text,
+            }
+            from .envelope import attach_error_meta, attach_write_state
+
+            attach_error_meta(payload, code="USAGE_ERROR")
+
+            attach_write_state(
+                payload,
+                operation="cli.parse",
+                data=payload["data"],
+                returncode=code,
+                error_type="UsageError",
+            )
+            emit_json(payload, compact=compact_parse, fields=fields_parse)
             return code
         if parse_err.getvalue():
             print(parse_err.getvalue(), file=sys.stderr, end="")

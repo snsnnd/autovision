@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Build standalone VisionCLI Studio desktop client executable (dist\vision_client\vision-client.exe).
+Build standalone AutoVision IPC Edge client executable (dist\vision_client\vision-client.exe).
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File tools\build_client_exe.ps1
@@ -18,13 +18,15 @@ if (-not $WorkRoot) { $WorkRoot = Join-Path $RepoRoot ".state\pyinstaller_build\
 
 if (-not $SkipFrontendBuild) {
     $WebDir = Join-Path $RepoRoot "client\web"
-    Write-Host "[build_client_exe] Building frontend bundle..." -ForegroundColor Cyan
+    Write-Host "[build_client_exe] Building edge client frontend..." -ForegroundColor Cyan
     Push-Location $WebDir
     try {
-        & .\node_modules\.bin\tsc.CMD -b
-        if ($LASTEXITCODE -ne 0) { throw "TypeScript build failed ($LASTEXITCODE)" }
-        & .\node_modules\.bin\vite.CMD build
-        if ($LASTEXITCODE -ne 0) { throw "Vite build failed ($LASTEXITCODE)" }
+        if (-not (Test-Path (Join-Path $WebDir "node_modules"))) {
+            & npm install --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw "npm install failed ($LASTEXITCODE)" }
+        }
+        & npm run build
+        if ($LASTEXITCODE -ne 0) { throw "Frontend build failed ($LASTEXITCODE)" }
     } finally {
         Pop-Location
     }

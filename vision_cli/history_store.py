@@ -521,6 +521,16 @@ def clear_events(cfg: RuntimeConfig, *, keep_last: int = 0, apply: bool = False)
     kept = events[-keep_last:] if keep_last > 0 else []
     removed = before - len(kept)
 
+    def _line(event: Any) -> str:
+        return json.dumps(event, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
+
+    # Same arithmetic for preview and --apply: file size minus the bytes that
+    # will be kept. This also covers BOM/blank-line differences that a naive
+    # per-event sum would miss.
+    kept_bytes = sum(len(_line(event).encode("utf-8")) for event in kept)
+    file_bytes = path.stat().st_size if path.exists() else 0
+    removed_bytes = max(0, file_bytes - kept_bytes)
+
     if apply:
         with _WRITE_LOCK:
             if arch.exists():
@@ -528,10 +538,7 @@ def clear_events(cfg: RuntimeConfig, *, keep_last: int = 0, apply: bool = False)
             if kept:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = path.with_suffix(".jsonl.tmp")
-                tmp.write_text(
-                    "".join(json.dumps(e, ensure_ascii=False, separators=(",", ":"), default=str) + "\n" for e in kept),
-                    encoding="utf-8",
-                )
+                tmp.write_text("".join(_line(event) for event in kept), encoding="utf-8")
                 tmp.replace(path)
             elif path.exists():
                 path.unlink()
@@ -541,6 +548,7 @@ def clear_events(cfg: RuntimeConfig, *, keep_last: int = 0, apply: bool = False)
         "before_count": before,
         "after_count": len(kept),
         "removed_count": removed,
+        "removed_bytes": removed_bytes,
         "applied": bool(apply),
         "effect_tier": "applied_to_disk" if apply else "previewed",
         "persisted_to_disk": bool(apply),

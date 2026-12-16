@@ -251,7 +251,7 @@ class LiveScriptWriteTests(unittest.TestCase):
                 live=True, apply=True, live_comp="检测器-1",
             )
         self.assertEqual(res.returncode, 0)
-        self.assertEqual(res.data["effect_tier"], "applied_to_host_runtime_reload_requested")
+        self.assertEqual(res.data["effect_tier"], "applied_to_host_runtime")
         self.assertFalse(res.data["runtime_effect_verified"])
         self.assertFalse(res.data["reload"]["frames_verified"])
         write.assert_called_once()
@@ -281,7 +281,7 @@ class LiveScriptWriteTests(unittest.TestCase):
                 live_expect=["脚本工具-1.结果=OK"], live_timeout=1.0,
             )
         self.assertTrue(res.data["runtime_effect_verified"])
-        self.assertEqual(res.data["effect_tier"], "applied_to_host_runtime_verified")
+        self.assertEqual(res.data["effect_tier"], "runtime_verified")
 
     def test_live_expect_failure_rolls_back(self) -> None:
         def fake_values(_cfg, keys, **_kwargs):

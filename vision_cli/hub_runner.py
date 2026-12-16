@@ -40,9 +40,11 @@ _TERMINAL_LEASE_STATUSES = {401, 403, 404, 409, 410}
 
 
 def _is_terminal_lease_error(exc: CliError) -> bool:
+    from .error_codes import canonical
+
     details = getattr(exc, "details", None) or {}
     status = details.get("http_status")
-    return (getattr(exc, "code", None) in _TERMINAL_LEASE_CODES) or (status in _TERMINAL_LEASE_STATUSES)
+    return (canonical(getattr(exc, "code", None)) in _TERMINAL_LEASE_CODES) or (status in _TERMINAL_LEASE_STATUSES)
 
 
 def _validate_rel_posix(raw_path: str, label: str) -> str:

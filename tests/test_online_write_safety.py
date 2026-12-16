@@ -123,6 +123,8 @@ class AttrSetSafetyTests(unittest.TestCase):
         self.assertEqual(ctx.exception.details["rollback"]["ok"], True)
         self.assertEqual(ctx.exception.details["rollback"]["restored_count"], 2)
         self.assertEqual(ctx.exception.details["checkpoint"]["checkpoint_id"], "cp1")
+        # Written then restored: a proven change, never ``unchanged``.
+        self.assertEqual(ctx.exception.details["write_state"], "mismatch")
 
     def test_write_failure_without_rollback_flag_does_not_rollback(self) -> None:
         cfg = _make_cfg(Path(tempfile.mkdtemp()))

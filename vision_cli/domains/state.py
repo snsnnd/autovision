@@ -206,7 +206,12 @@ def state_gc(
         before_bytes = hs.events_path(cfg).stat().st_size if hs.events_path(cfg).is_file() else 0
         hres = hs.clear_events(cfg, keep_last=keep_history, apply=apply)
         after_bytes = hs.events_path(cfg).stat().st_size if hs.events_path(cfg).is_file() else before_bytes
-        saved_bytes = max(0, before_bytes - after_bytes) if apply else 0
+        # Preview must estimate the same bytes a subsequent --apply would free;
+        # reading the file back gives no delta when nothing was written.
+        saved_bytes = (
+            max(0, before_bytes - after_bytes) if apply
+            else int(hres.get("removed_bytes") or 0)
+        )
         hist_action = {
             "bucket": "history",
             "path": hres["history_file"],
@@ -223,6 +228,7 @@ def state_gc(
             "state_dir": str(cfg.state_dir),
             "applied": bool(apply),
             "effect_tier": "applied_to_disk" if apply else "previewed",
+            "scope_states": {"local": "verified" if apply else "unchanged"},
             "persisted_to_disk": bool(apply),
             "items_count": len(actions),
             "reclaimed_bytes": reclaimed_bytes,

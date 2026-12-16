@@ -1137,11 +1137,17 @@ def attr_set(
             if checkpoint_info is not None:
                 exc.details.setdefault("checkpoint", checkpoint_info)
             if rollback_on_failure and checkpoint_id:
-                exc.details["rollback"] = _try_attr_rollback(cfg, checkpoint_id, url=url)
+                rollback = _try_attr_rollback(cfg, checkpoint_id, url=url)
+                exc.details["rollback"] = rollback
+                if rollback.get("ok"):
+                    # The host was modified and then restored: report mismatch,
+                    # never "unchanged".
+                    exc.details["write_state"] = "mismatch"
         raise
     res["persisted_to_xml"] = False
     res["persist_queued"] = False
     res["effect_tier"] = "applied_to_host_runtime"
+    res["scope_states"] = {"runtime": "verified", "disk": "unchanged"}
     if checkpoint_info is not None:
         res["checkpoint"] = checkpoint_info
         if checkpoint_id:

@@ -26,7 +26,7 @@
 | 在线运行时 | `attr`、`snap` | 原生 `18066`（或 WebApi）属性读取（`--outputs-only`/`--changed-only`）、被动采样、严格写入读回、矢量 Shape（`--shape-only`/`--full-shape`）与同步快照 | C2-C4 |
 | 健康诊断 | `diagnose` | 静态结构、原生探针、拓扑追踪、设备运行态（`COMMANAGER_CHECKIMGDEVICESTATUS`）、通讯（`PCP_GETCOMLIST`）与日志归因 | C2-C4 |
 | 常驻与采样缓冲 | `daemon`、`collect`、`buffer` | 单实例锁常驻后台、持久 Job 队列（`/v1/jobs`：优先级/资源租约/重试/恢复/durable SSE、内存快照 + `since` 增量 + ETag/304）、`NativeSessionRegistry`、Connect-Only 旁路+事件+抽样多源采集、pin 保护环形缓冲区、`native` 黄金样本回归与隔离回放 | C2-C4 |
-| 桌面工作台 | `ui` | 启动 VisionCLI Studio 原生桌面控制台（PySide6 WebEngine + 本地闭环 Bridge） | C2-C4 |
+| 桌面工作台 | `ui` | 启动 AutoVision IPC Edge 桌面控制台（PySide6 WebEngine + 本地闭环 Bridge） | C2-C4 |
 | 任意组合编排 | `flow` | `validate`/`plan` 静态校验与副作用计划（不执行 handler）、任意跨域步骤执行（`${vars.*}`/`${steps.*.data.*}` 插值、`stdin_json`、`when`、可选 `gate`、`on_error`/`finally`）、`--strict-plan`/`--stop-after`/`--max-steps` 受控执行、`<state_dir>/flow_runs/` 持久化与 `inspect`/`resume`/`cancel`/`runs`，以及用户宏保存 | C1-C4 |
 | L5 实验智能 | `experiment` | 数据集 manifest/分层 split/泄漏/覆盖度、study/trial 血缘注册表、显著性决策、漂移检测、sandbox vs live 迁移分析、产线 NG/漂移触发（默认 record-only）；不生成下一步实验建议 | C1-C3 |
 | 使用记录与自省 | `history` | 自动追踪全部 CLI 调用/变更审计流（`<state_dir>/history/events.jsonl`）、`trace_id` 回放、`stats` 画像与日志清理 | C0-C3 |
@@ -68,6 +68,46 @@
 - [field-tools.md](field-tools.md)：cam 网卡/MVS GigE/原生触发快照与 comm TCP/串口/原生 PCP 自检。
 - [extension.md](extension.md)：如何新增命令和保持兼容。
 - [product-boundaries-and-roadmap.md](product-boundaries-and-roadmap.md)：CLI 产品边界、状态/路由模型、Flow 演进、Agent 能力和分阶段实施目标。
+- [写入语义契约](../contracts/write-semantics.md)：五态（`Unchanged`/`Verified`/`Rejected`/`Mismatch`/`Unknown`）与现有 `effect_tier` 的映射。
+- [验收台账](../acceptance/README.md)：每条写入/队列语义绑定的真实测试与未验证边界。
+
+## 能力页覆盖与验证状态
+
+每页必须给出「已验证（自动化）」与「未验证（现场/真机）」两列。未验证一律不计入通过；跨页共用的写入语义见 [写入语义契约](../contracts/write-semantics.md)，逐用例证据见 [验收台账](../acceptance/README.md)。
+
+| 能力页 | 覆盖命令域 | 已验证（自动化测试） | 未验证（需要现场/真机/管理员） |
+|---|---|---|---|
+| [contracts.md](contracts.md) | 公共契约（无命令域） | `tests/test_cli_contracts.py`、`tests/test_output_profile.py`、`tests/test_write_receipts.py` | 真机宿主下的信封字段与退出码一致性 |
+| [discovery.md](discovery.md) | `doctor`、`onboard`、`recipe`、`catalog`、`algo`、`doc`、`script`、`skill`、`diagnose` | `tests/test_agent_ready_cli.py`、`tests/test_script_domain.py`、`tests/test_recipe_registry.py`、`tests/test_recipe_run.py` | 真实 `MVP_BaseLib`/`MVPScriptTest` 编译与 CHM 文档库 |
+| [projects.md](projects.md) | `project`、`memo` | `tests/test_cli_subcommands.py`、`tests/test_project_acceptance.py`、`tests/test_memo_and_share.py` | 真实工程目录下的 holder/baseline 组合场景 |
+| [workspace.md](workspace.md) | `workspace` | `tests/test_workspace.py`、`tests/test_cli_workspace.py`、`tests/test_workspace_link_mode.py` | Hub 真实拉取后再物化的端到端 |
+| [hub.md](hub.md) | `hub` | `tests/test_hub_domain.py`、`tests/test_hub_runner_and_jobs.py`、`tests/test_hub_commit_batching.py` | 可达 Hub 服务、真实凭据与远端读回 |
+| [hub-vision-closed-loop.md](hub-vision-closed-loop.md) | `hub` | `tests/test_hub_release_rollout.py`、`tests/test_ops_fault_matrix.py` | 现场 Runner + 真实 MVPlatform 部署闭环 |
+| [environment-baseline.md](environment-baseline.md) | `env` | `tests/test_env_snapshot.py` | 现场完整部署目录与恢复 |
+| [change-sentinel.md](change-sentinel.md) | `watch` | `tests/test_change_sentinel.py` | 宿主自动保存造成的真实外部变更 |
+| [automation.md](automation.md) | `automation` | `tests/test_automation_rules.py` | daemon 托管下的真实规则触发 |
+| [editing.md](editing.md) | `comp`、`tool`、`route` | `tests/test_cli_contracts.py`、`tests/test_topology_trace.py` | 真实工程复杂连线与多路槽位 |
+| [write-and-batch.md](write-and-batch.md) | `project`、`flow` | `tests/test_flow_domain.py`、`tests/test_flow_compensation.py`、`tests/test_cli_contracts.py` | 真实宿主持有下的 `--apply` 全链路 |
+| [host.md](host.md) | `host` | `tests/test_host_login_and_start.py`、`tests/test_host_native.py`、`tests/test_session_and_host_diag.py` | 真实 MVPlatform 进程与登录对话框 |
+| [session.md](session.md) | `host`、`doctor` | `tests/test_session_and_host_diag.py` | 跨会话、完整性级别与 UAC 现场 |
+| [runtime.md](runtime.md) | `attr`、`snap`、`state` | `tests/test_online_write_safety.py`、`tests/test_runtime_route.py`、`tests/test_runtime_synchronization.py`、`tests/test_state_and_checkpoints.py` | 真机 18066/WebApi 写入读回与相机取图帧一致性 |
+| [perf-report-viewer.md](perf-report-viewer.md) | （无命令域） | `tests/test_perf_report_viewer.py` | EXE 打包后的桌面显示与交互 |
+| [performance.md](performance.md) | `history` | `tests/test_perf_instrumentation.py`、`tests/test_history_domain.py` | 真机长时运行画像与磁盘占用 |
+| [tuning-runs.md](tuning-runs.md) | `algo` | `tests/test_tune_runs_cli.py`、`tests/test_tune_run_store.py`、`tests/test_tune_analytics.py` | 真机长跑调参与运行记录体积 |
+| [experiments.md](experiments.md) | `experiment` | `tests/test_experiment_cli.py`、`tests/test_experiment_store.py`、`tests/test_drift.py`、`tests/test_transfer.py`、`tests/test_production_feedback.py` | 现场生产 NG/漂移触发的真实样本 |
+| [experiment-data.md](experiment-data.md) | `experiment` | `tests/test_experiment_data.py`、`tests/test_image_dataset.py` | 真实图片集规模与哈希耗时 |
+| [experiment-decision.md](experiment-decision.md) | `experiment` | `tests/test_experiment_stats.py`、`tests/test_experiment_decision.py` | 真实调参样本的显著性结论 |
+| [search-strategies.md](search-strategies.md) | `algo` | `tests/test_search_strategies.py`、`tests/test_search_space.py` | 真实算子的收敛性与搜索预算 |
+| [ops-readiness.md](ops-readiness.md) | `hub` | `tests/test_ops_fault_matrix.py` | 真机 GO/NO-GO 与证据采集 |
+| [remote.md](remote.md) | `remote` | `tests/test_ssh_bootstrap.py` | 真实管理员提权与远程会话 |
+| [packaging.md](packaging.md) | `upgrade` | `tests/test_upgrade_domain.py` | 打包后 EXE 的升级与回滚 |
+| [tune-lab-sse.md](tune-lab-sse.md) | `daemon` | `tests/test_tune_lab_sse.py` | 真机 daemon SSE 断线重连 |
+| [daemon-and-buffer.md](daemon-and-buffer.md) | `daemon`、`collect`、`buffer` | `tests/test_daemon_and_buffer.py`、`tests/test_daemon_jobs.py`、`tests/test_job_manager.py` | 真机常驻与设备采集、进程重启恢复 |
+| [field-tools.md](field-tools.md) | `cam`、`comm` | `tests/test_script_domain.py`、`tests/test_comm_native.py` | 真实 MVS GigE 相机、串口、PLC |
+| [extension.md](extension.md) | （扩展规范，无命令域） | `tests/test_command_registry.py`、`tests/test_command_docs.py` | 无（纯规范页） |
+| [product-boundaries-and-roadmap.md](product-boundaries-and-roadmap.md) | （产品边界，无命令域） | `tests/test_command_registry.py` | 无（纯规范页） |
+| [commands.generated.md](commands.generated.md) | 全部命令（自动生成） | `tests/test_command_docs.py` | 无（由注册表生成） |
+| [client-design.md](../client-design.md) | `ui` | `tests/test_client_edge.py` | 真机桌面 WebEngine 与 Bridge 闭环 |
 
 ## 通用调用原则
 

@@ -361,7 +361,10 @@ def _evaluate_live_candidate(
         row["status"] = "runtime_failed"
         row["failure_reason"] = f"{type(exc).__name__}: {exc}"
         if isinstance(exc, CliError):
-            row["error_code"] = getattr(exc, "code", None) or (exc.details or {}).get("code")
+            from .error_codes import canonical
+
+            raw_code = getattr(exc, "code", None) or (exc.details or {}).get("code")
+            row["error_code"] = canonical(raw_code) or raw_code
         row["duration_ms"] = round((time.monotonic() - started) * 1000, 2)
         return row, _is_host_lost(exc), write_ok
     row["duration_ms"] = round((time.monotonic() - started) * 1000, 2)
@@ -1251,6 +1254,11 @@ def algo_live_tune(
         returncode, phase, error = 4, "validation", "调参结束回滚基线失败，在线宿主参数可能仍停留在候选值"
     else:
         returncode, phase, error = 0, "ok", None
+    if status == "rollback_failed":
+        # The host was written to and the baseline restore failed: a proven
+        # write that is not in a known-good state, not an unprovable one.
+        data["write_state"] = "mismatch"
+        data["scope_states"] = {"runtime": "mismatch"}
     return CommandResult(
         data=data,
         text="\n".join(lines),

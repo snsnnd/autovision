@@ -921,9 +921,13 @@ def script_write(
             data={
                 "applied": True,
                 "effect_tier": (
-                    "applied_to_host_runtime_verified" if runtime_verified
-                    else "applied_to_host_runtime_reload_requested"
+                    "runtime_verified" if runtime_verified
+                    else "applied_to_host_runtime"
                 ),
+                "scope_states": {
+                    "disk": "verified",
+                    "runtime": "verified" if runtime_verified else "unknown",
+                },
                 "persistence_mode": "native_kernel_file",
                 "runtime_effect_verified": runtime_verified,
                 "runtime_expectations": expected,
@@ -961,7 +965,8 @@ def script_write(
 
     data = {
         "applied": bool(apply),
-        "effect_tier": "applied_to_disk" if apply else "preview",
+        "effect_tier": "applied_to_disk" if apply else "previewed",
+        "scope_states": {"disk": "verified" if apply else "unchanged"},
         "persisted_to_disk": bool(apply),
         "project": proj_file.stem,
         "path": str(target_path),

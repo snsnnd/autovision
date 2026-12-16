@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for building standalone VisionCLI Studio desktop client (vision-client.exe)."""
+"""PyInstaller spec for building the AutoVision IPC Edge desktop client (vision-client.exe)."""
 
 import os
 from pathlib import Path

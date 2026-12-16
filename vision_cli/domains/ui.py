@@ -13,7 +13,7 @@ def ui_launch(
     port: int = 0,
     headless_check: bool = False,
 ) -> CommandResult:
-    """Launch the VisionCLI Studio desktop workstation window."""
+    """Launch the AutoVision IPC Edge desktop console window."""
     from client.desktop_app import launch_desktop_app
 
     rc = launch_desktop_app(cfg, port=port, headless_check=headless_check)
@@ -21,5 +21,5 @@ def ui_launch(
         raise CheckFailed(f"桌面工作台异常退出 (returncode={rc})")
     return CommandResult(
         data={"returncode": rc, "headless_check": bool(headless_check)},
-        text="VisionCLI Studio 已关闭",
+        text="AutoVision IPC Edge 已关闭",
     )

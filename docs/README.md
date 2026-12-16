@@ -10,7 +10,9 @@
 |---|---|---|
 | L0 | `docs/README.md` | 总体架构、文档导航、Agent 阅读规则 |
 | L0 | `docs/agent/README.md` | 按任务定位需要阅读和修改的模块 |
-| L1 | `docs/cli/README.md` | CLI 命令域、公共契约、耦合关系 |
+| L1 | `docs/cli/README.md` | CLI 命令域、公共契约、耦合关系、各能力页的已验证/未验证状态 |
+| L2 | `docs/contracts/write-semantics.md` | 写入五态（`Unchanged`/`Verified`/`Rejected`/`Mismatch`/`Unknown`）与现有 `effect_tier` 映射、铁律与待改造项 |
+| L2 | `docs/acceptance/README.md` | 验收台账：现有测试能证明什么、未验证边界 |
 | L2 | `docs/cli/*.md` | CLI 各功能域详细设计 |
 | L2 | `docs/skills-prompts-and-cli-splitting.md` | 渐进式 Skills 与 CLI 发现命令分层拆分设计 |
 | L2 | `docs/native-kernel-refactor.md` | 原生 MVP 内核、bridge、session、事件、shape、脚本、采集与迁移的完整重构规范 |
@@ -56,4 +58,6 @@ CLI 入口
 - source 路径写仓库相对路径加函数/类符号（例如 `vision_cli/xml_store.py -> ProjectDocument.commit()`），避免硬编码易漂移的行号。
 - 每个功能文档必须包含：职责、入口、输入、输出、依赖、耦合、写入/副作用、测试、扩展点。
 - 新增命令或 JSON 契约变更必须同步更新：`docs/cli/*`、`skills/vcli/`、`docs/agent/README.md` 与对应测试。
+- 修改或新增写命令时，必须同步：本页能力矩阵的「已验证 / 未验证」、[写入语义契约](contracts/write-semantics.md) 的映射表、[验收台账](acceptance/README.md) 的用例行；三者由 `tests/test_command_docs.py` 校验。
+- 仅凭 `ok=true` 不得宣称写入成功；写入结论一律按五态给出，无法证明未变更时判 `Unknown`。
 - 不把临时实验、真实密钥、运行时生成的绝对路径写入文档。

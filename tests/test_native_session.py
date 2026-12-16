@@ -204,7 +204,7 @@ class NativeSessionTests(unittest.TestCase):
         session.open()
         with self.assertRaises(RuntimeFailure) as ctx:
             session.request("tree", timeout=0.15)
-        self.assertEqual(ctx.exception.details["code"], "bridge_timeout")
+        self.assertEqual(ctx.exception.details["code"], "BRIDGE_TIMEOUT")
         self.assertTrue(ctx.exception.details["outcome_unknown"])
         self.assertTrue(ctx.exception.partial)
         self.assertTrue(workers[0].terminated or workers[0].killed)
@@ -219,7 +219,7 @@ class NativeSessionTests(unittest.TestCase):
         workers[0].returncode = 3
         with self.assertRaises(RuntimeFailure) as ctx:
             session.request("tree", timeout=0.5)
-        self.assertEqual(ctx.exception.details["code"], "bridge_crashed")
+        self.assertEqual(ctx.exception.details["code"], "BRIDGE_CRASHED")
         self.assertEqual(ctx.exception.details["returncode"], 3)
         self.assertEqual(session.crash_counter, 1)
         session.close()
@@ -281,7 +281,7 @@ class NativeSessionTests(unittest.TestCase):
             session.open()
         self.assertIn(
             ctx.exception.details["code"],
-            {"bridge_not_found", "bridge_serve_unsupported"},
+            {"BRIDGE_NOT_FOUND", "BRIDGE_SERVE_UNSUPPORTED"},
         )
 
     def test_duplicate_json_keys_and_oversized_lines_are_rejected(self) -> None:

@@ -313,7 +313,7 @@ _COMMAND_ROWS = (
     ('hub.deployment_rollback', ('hub', 'deployment-rollback'), '从已成功部署回滚到环境上一版本（默认预览，加 --apply 生效）', 'vision_cli/domains/hub.py:hub_deployment_rollback', 'remote', True, 'local'),
     ('hub.deployment_cancel', ('hub', 'deployment-cancel'), '取消排队或运行中的部署（默认预览，加 --apply 生效）', 'vision_cli/domains/hub.py:hub_deployment_cancel', 'remote', True, 'local'),
     ('hub.deployment_reconcile', ('hub', 'deployment-reconcile'), '对账处于 unknown 状态的部署（默认预览，加 --apply 生效）', 'vision_cli/domains/hub.py:hub_deployment_reconcile', 'remote', True, 'local'),
-    ('ui.launch', ('ui',), '启动 VisionCLI Studio 原生桌面控制台（PySide6 WebEngine）', 'vision_cli/domains/ui.py:ui_launch', 'session', False, 'local'),
+    ('ui.launch', ('ui',), '启动 AutoVision IPC Edge 桌面控制台（PySide6 WebEngine）', 'vision_cli/domains/ui.py:ui_launch', 'session', False, 'local'),
     ('upgrade.run', ('upgrade',), '从本地 zip 或 Hub Release 下载并执行中断安全的 vcli 升级（默认预览；--apply 需管理员）', 'vision_cli/domains/upgrade.py:upgrade', 'dynamic', True, 'local'),
     ('watch.status', ('watch', 'status'), '只读查看外部工程变更哨兵的 baseline 与最近事件（不写盘）', 'vision_cli/domains/watch.py:watch_status', 'read', False, 'local'),
     ('watch.scan', ('watch', 'scan'), '执行一次外部变更扫描并写出 before/after 快照、diff 与 external.change 事件（mutating）', 'vision_cli/domains/watch.py:watch_scan', 'disk', False, 'local'),

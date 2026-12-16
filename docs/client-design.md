@@ -1,5 +1,7 @@
 # 客户端设计规范：按真实视觉业务流重构的桌面工作台
 
+> 状态：**已被替换（2026-12-16）**。`client/` 现为 AutoVision IPC Edge Client（`ipc_client` 源码迁入并适配为 `client` 包名，前端四页为 LineGuard / HardwareCheck / EmergencyVault / AgentDaemon）。以下内容保留为上一代 VisionCLI Studio 的设计基线，仅供追溯；当前行为以 `client/` 源码与 `docs/cli/README.md` 为准。
+>
 > 状态：设计基线（2026-12-07 确立「90% 看清 + 10% 拍板，0% 底层施工」；2026-12-08 补全四大不可替代竞争力及 CLI 独家增值能力映射）
 >
 > 核心原则：**「90% 看清 + 10% 拍板，0% 底层施工」**；客户端组织逻辑完全服从真实业务场景，且重点沉淀**向日葵/RDP 远程桌面与原厂 MVP 软件都做不到**的工程级能力。
