@@ -75,6 +75,7 @@ type PluginInfo = {
   name: string;
   version: string;
   description: string;
+  usage?: string;
   category: string;
   root: string;
   directory: string;
@@ -819,6 +820,12 @@ export function ToolsPage({ context }: { context: IpcContext }) {
                   </div>
                   {plugin.description && (
                     <p className="mt-1 text-xs leading-relaxed text-zinc-600">{plugin.description}</p>
+                  )}
+                  {plugin.usage && (
+                    <details className="mt-2 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] text-zinc-600">
+                      <summary className="cursor-pointer select-none font-medium text-zinc-700">使用说明 / 演示</summary>
+                      <pre className="mt-2 whitespace-pre-wrap break-words font-sans leading-relaxed">{plugin.usage}</pre>
+                    </details>
                   )}
                   {plugin.package_sha256 && (
                     <p className="mt-1 truncate font-mono text-[10px] text-zinc-400" title={plugin.directory}>

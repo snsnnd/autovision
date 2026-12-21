@@ -20,7 +20,7 @@ type MarketPackage = {
   latest_version: string;
   latest_sha256: string;
   latest_size: number;
-  manifest?: { actions?: MarketAction[] };
+  manifest?: { actions?: MarketAction[]; usage?: string };
   versions?: { version: string; status?: string }[];
 };
 
@@ -174,6 +174,12 @@ export function PluginMarketPanel({ onInstalled }: { onInstalled?: () => void })
                     sha256 {plugin.latest_sha256.slice(0, 16)}… · {Math.round((plugin.latest_size || 0) / 1024)} KB
                     {plugin.author ? ` · ${plugin.author}` : ""}
                   </div>
+                  {plugin.manifest?.usage && (
+                    <details className="mt-2 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] text-zinc-600">
+                      <summary className="cursor-pointer select-none font-medium text-zinc-700">使用说明 / 演示</summary>
+                      <pre className="mt-2 whitespace-pre-wrap break-words font-sans leading-relaxed">{plugin.manifest.usage}</pre>
+                    </details>
+                  )}
                 </div>
                 <Button
                   variant={upToDate ? "secondary" : "primary"}

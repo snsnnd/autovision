@@ -2,14 +2,30 @@
   "schema_version": 1,
   "id": "quick-autostart",
   "name": "快速开机自启",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "查看、快速添加或移除当前 Windows 用户的登录自启项（HKCU Run）。",
   "category": "系统运维",
   "author": "AutoVision",
-  "presentation": {"icon": "settings", "tags": ["运维", "系统", "开机自启"], "order": 30},
+  "presentation": {
+    "icon": "settings",
+    "tags": [
+      "运维",
+      "系统",
+      "开机自启"
+    ],
+    "order": 30
+  },
   "runtime": {
     "type": "command",
-    "command": ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "autostart.ps1"]
+    "command": [
+      "powershell.exe",
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "autostart.ps1"
+    ]
   },
   "actions": [
     {
@@ -19,11 +35,24 @@
       "mutating": false,
       "admin": false,
       "timeout_seconds": 20,
-      "presentation": {"placement": ["tools", "dashboard"], "result_kind": "table", "order": 10, "button_label": "查看自启项"},
+      "presentation": {
+        "placement": [
+          "tools",
+          "dashboard"
+        ],
+        "result_kind": "table",
+        "order": 10,
+        "button_label": "查看自启项"
+      },
       "params": {
         "type": "object",
         "properties": {
-          "name": {"type": "string", "title": "启动项名称", "description": "留空显示全部启动项；填写则只检查该名称。", "default": ""}
+          "name": {
+            "type": "string",
+            "title": "启动项名称",
+            "description": "留空显示全部启动项；填写则只检查该名称。",
+            "default": ""
+          }
         }
       }
     },
@@ -36,14 +65,35 @@
       "danger": "medium",
       "confirm": "将修改当前 Windows 用户的登录启动项（HKCU Run），确定继续吗？",
       "timeout_seconds": 20,
-      "presentation": {"placement": ["tools"], "result_kind": "json", "order": 20, "button_label": "设为开机自启"},
+      "presentation": {
+        "placement": [
+          "tools"
+        ],
+        "result_kind": "json",
+        "order": 20,
+        "button_label": "设为开机自启"
+      },
       "params": {
         "type": "object",
         "properties": {
-          "name": {"type": "string", "title": "启动项名称", "description": "例如 AutoVisionEdge；建议唯一、不含引号。", "default": "AutoVisionEdge", "placeholder": "AutoVisionEdge"},
-          "command": {"type": "string", "title": "程序/命令", "description": "登录时执行的程序完整路径或命令，例如 C:\\Program Files\\App\\app.exe --minimized。", "placeholder": "C:\\Path\\To\\App.exe"}
+          "name": {
+            "type": "string",
+            "title": "启动项名称",
+            "description": "例如 AutoVisionEdge；建议唯一、不含引号。",
+            "default": "AutoVisionEdge",
+            "placeholder": "AutoVisionEdge"
+          },
+          "command": {
+            "type": "string",
+            "title": "程序/命令",
+            "description": "登录时执行的程序完整路径或命令，例如 C:\\Program Files\\App\\app.exe --minimized。",
+            "placeholder": "C:\\Path\\To\\App.exe"
+          }
         },
-        "required": ["name", "command"]
+        "required": [
+          "name",
+          "command"
+        ]
       }
     },
     {
@@ -55,14 +105,30 @@
       "danger": "low",
       "confirm": "将从当前 Windows 用户的登录启动项中移除该项目，确定继续吗？",
       "timeout_seconds": 20,
-      "presentation": {"placement": ["tools"], "result_kind": "json", "order": 30, "button_label": "取消开机自启"},
+      "presentation": {
+        "placement": [
+          "tools"
+        ],
+        "result_kind": "json",
+        "order": 30,
+        "button_label": "取消开机自启"
+      },
       "params": {
         "type": "object",
         "properties": {
-          "name": {"type": "string", "title": "启动项名称", "description": "要移除的 HKCU Run 启动项名称。", "default": "AutoVisionEdge", "placeholder": "AutoVisionEdge"}
+          "name": {
+            "type": "string",
+            "title": "启动项名称",
+            "description": "要移除的 HKCU Run 启动项名称。",
+            "default": "AutoVisionEdge",
+            "placeholder": "AutoVisionEdge"
+          }
         },
-        "required": ["name"]
+        "required": [
+          "name"
+        ]
       }
     }
-  ]
+  ],
+  "usage": "## 快速开机自启\n\n### 用途\n查看、添加或移除当前 Windows 用户（HKCU Run）的登录自启项，不需要修改系统级计划任务。\n\n### 安装\n- **Edge**：打开「现场小工具」→「Hub 插件市场」→ 找到 `quick-autostart` → 点击「安装」。\n- **CLI**：`vcli plugin install quick-autostart --apply --json`\n\n### 演示步骤\n1. 点击「查看开机自启项」确认当前已有的 HKCU Run 启动项。\n2. 点击「添加开机自启」：\n   - 启动项名称：例如 `AutoVisionEdge`；\n   - 程序/命令：例如 `C:\\Path\\To\\AutoVisionEdge.exe --background`。\n3. 再次查看状态或点击「取消开机自启」按名称移除。\n4. 写入/移除后会立即读回校验；启动项已不存在时移除动作返回 `unchanged/noop`。\n\n### 动作说明\n| 动作 | 参数 | 说明 |\n| --- | --- | --- |\n| `quick-autostart.status` | `name`（可选） | 只读列出 HKCU Run 启动项，可按名称过滤 |\n| `quick-autostart.enable` | `name`（必填）、`command`（必填） | 写入启动项并读回确认 |\n| `quick-autostart.disable` | `name`（必填） | 移除启动项并读回确认 |\n\n### 安全提示\n- 仅修改当前 Windows 用户 HKCU Run，不会修改 HKLM 系统级启动项。\n- 启动项名称请勿包含引号；程序路径包含空格时按 Windows 命令行规则填写。\n- 建议只添加自己信任的程序路径；本插件不会自动提权或远程执行。"
 }

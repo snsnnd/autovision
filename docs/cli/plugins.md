@@ -91,6 +91,7 @@ plugins/
 | `id` | 小写字母/数字/`_`/`-`/`.`，全插件唯一；动作完整 id 为 `<plugin id>.<action id>` |
 | `version` | 字符串，显示与审计用 |
 | `category` | Edge 分组/展示用，默认 `通用` |
+| `usage` | 可选 Markdown 使用说明/演示步骤，在 Hub 插件详情页展示（≤32 KiB） |
 | `runtime` | `{"type":"python","entry":"main.py"}`（入口必须在插件目录内）或 `{"type":"command","command":["{python}","main.py"]}` |
 | `actions[].id` | 小写字母/数字/`_`/`-`，插件内唯一 |
 | `actions[].handler` | `python` 运行时必填，入口 `.py` 顶层函数名 |
@@ -173,7 +174,7 @@ python -m vision_cli plugin validate --json
 
 # 执行只读动作
 python -m vision_cli plugin run firewall.status --json
-python -m vision_cli plugin run system-info.echo --param text=hello --param repeat=2 --json
+python -m vision_cli plugin run quick-autostart.status --json
 
 # 执行 mutating 动作：必须显式 --apply
 python -m vision_cli plugin run firewall.allow-port --param port=8081 --apply --json
@@ -203,7 +204,7 @@ python -m vision_cli plugin run firewall.allow-port --params-json '{"port":8081}
 
 ## 内置示例与扩展点
 
-- 示例插件：`plugins/system-info/`（只读 `system-info.info`、`system-info.echo`），可直接复制为模板；
+- 示例插件：`plugins/firewall/`（防火墙状态/快速关闭/开启/恢复）与 `plugins/quick-autostart/`（HKCU Run 自启项），可直接复制为模板；`plugin.json` 可用 `usage` 字段提供市场内使用说明 Markdown；
 - 测试：`tests/test_plugin_system.py`（发现/schema 校验/mutating 门禁/外部命令运行时/Edge API）、`tests/test_command_registry.py`、`tests/test_command_docs.py`；
 - 扩展点：后续可在插件清单中增加权限声明、Hub 插件包同步或 action 级 UI 控件类型；当前不支持的复合控件可继续用 `format:"textarea"` 或 `array/object` JSON 输入。
 
@@ -299,6 +300,7 @@ vcli plugin uninstall firewall --apply --json
 
 - `plugins/firewall/`：`status` 只读，`disable` 高风险（需管理员、确认、关闭前保存快照），`enable`、`restore`；
 - `plugins/quick-autostart/`：`status` 只读，`enable`（名称 + 程序/命令写入 HKCU Run 并读回），`disable`（不存在时 unchanged）；
-- `plugins/system-info/`：只读系统信息与回显示例。
+- `plugins/firewall/`：防火墙状态/快速关闭/开启/快照恢复；
+- `plugins/quick-autostart/`：HKCU Run 登录自启项查看/添加/移除。
 
 PowerShell 插件脚本以 UTF-8 BOM 保存，兼容 Windows PowerShell 5.1 中文输出；`status` 类只读动作已在 Windows 上实测，写系统状态的动作需管理员/现场确认后执行。

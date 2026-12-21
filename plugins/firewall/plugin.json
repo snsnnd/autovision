@@ -2,14 +2,30 @@
   "schema_version": 1,
   "id": "firewall",
   "name": "快速防火墙工具",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "查看 Windows 防火墙状态、快速临时关闭、重新开启，以及按关闭前快照恢复。",
   "category": "系统运维",
   "author": "AutoVision",
-  "presentation": {"icon": "shield", "tags": ["运维", "系统", "防火墙"], "order": 20},
+  "presentation": {
+    "icon": "shield",
+    "tags": [
+      "运维",
+      "系统",
+      "防火墙"
+    ],
+    "order": 20
+  },
   "runtime": {
     "type": "command",
-    "command": ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "firewall.ps1"]
+    "command": [
+      "powershell.exe",
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "firewall.ps1"
+    ]
   },
   "actions": [
     {
@@ -19,8 +35,19 @@
       "mutating": false,
       "admin": false,
       "timeout_seconds": 20,
-      "presentation": {"placement": ["tools", "dashboard"], "result_kind": "table", "order": 10, "button_label": "查看防火墙"},
-      "params": {"type": "object", "properties": {}}
+      "presentation": {
+        "placement": [
+          "tools",
+          "dashboard"
+        ],
+        "result_kind": "table",
+        "order": 10,
+        "button_label": "查看防火墙"
+      },
+      "params": {
+        "type": "object",
+        "properties": {}
+      }
     },
     {
       "id": "disable",
@@ -31,8 +58,19 @@
       "danger": "high",
       "confirm": "将临时关闭 Windows 防火墙所有配置文件（Domain/Private/Public），可能影响远程连接与共享，确定继续吗？",
       "timeout_seconds": 30,
-      "presentation": {"placement": ["tools", "dashboard"], "result_kind": "json", "order": 20, "button_label": "关闭防火墙"},
-      "params": {"type": "object", "properties": {}}
+      "presentation": {
+        "placement": [
+          "tools",
+          "dashboard"
+        ],
+        "result_kind": "json",
+        "order": 20,
+        "button_label": "关闭防火墙"
+      },
+      "params": {
+        "type": "object",
+        "properties": {}
+      }
     },
     {
       "id": "enable",
@@ -43,8 +81,18 @@
       "danger": "medium",
       "confirm": "将开启 Windows 防火墙所有配置文件，确定继续吗？",
       "timeout_seconds": 30,
-      "presentation": {"placement": ["tools"], "result_kind": "json", "order": 30, "button_label": "开启防火墙"},
-      "params": {"type": "object", "properties": {}}
+      "presentation": {
+        "placement": [
+          "tools"
+        ],
+        "result_kind": "json",
+        "order": 30,
+        "button_label": "开启防火墙"
+      },
+      "params": {
+        "type": "object",
+        "properties": {}
+      }
     },
     {
       "id": "restore",
@@ -55,8 +103,19 @@
       "danger": "medium",
       "confirm": "将按本地快照恢复 Windows 防火墙配置文件状态，确定继续吗？",
       "timeout_seconds": 30,
-      "presentation": {"placement": ["tools"], "result_kind": "json", "order": 40, "button_label": "恢复防火墙快照"},
-      "params": {"type": "object", "properties": {}}
+      "presentation": {
+        "placement": [
+          "tools"
+        ],
+        "result_kind": "json",
+        "order": 40,
+        "button_label": "恢复防火墙快照"
+      },
+      "params": {
+        "type": "object",
+        "properties": {}
+      }
     }
-  ]
+  ],
+  "usage": "## 快速防火墙工具\n\n### 用途\n查看 Windows 防火墙 Domain / Private / Public 配置文件的启用状态，并在需要时快速关闭、重新开启或按快照恢复。\n\n### 安装\n- **Edge**：打开「现场小工具」→「Hub 插件市场」→ 找到 `firewall` → 点击「安装」（需要先在本机设置绑定 Hub Runner）。\n- **CLI**：`vcli plugin install firewall --apply --json`\n\n### 演示步骤\n1. 点击「查看防火墙状态」（只读），确认三个配置文件当前是否启用。\n2. 点击「关闭防火墙」：需要管理员权限并二次确认；关闭前会将当前状态保存到 `<state_dir>\\plugins\\firewall\\snapshot.json`。\n3. 点击「开启防火墙」重新开启；或点击「恢复上次快照」按关闭前状态逐个配置文件恢复。\n4. 每次修改都会读回校验，结果中的 `write_state=verified` 表示已确认生效，`mismatch` 表示读回不一致。\n\n### 动作说明\n| 动作 | 参数 | 说明 |\n| --- | --- | --- |\n| `firewall.status` | 无 | 只读查询 Domain / Private / Public 状态 |\n| `firewall.disable` | 无 | 高风险，需管理员；保存快照后关闭全部配置文件 |\n| `firewall.enable` | 无 | 需管理员；保存快照后开启全部配置文件 |\n| `firewall.restore` | 无 | 需管理员；按最近快照恢复各配置文件状态 |\n\n### 安全提示\n- 整机关闭防火墙属于高风险操作，可能影响 SSH、Hub 连接与局域网共享。\n- 生产现场优先只放行指定端口或程序，而不是长期关闭防火墙。\n- 该插件需要管理员权限；CLI 可用 `vcli plugin run firewall.disable --apply --json`，Edge 中会弹出确认框。"
 }

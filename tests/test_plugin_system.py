@@ -315,12 +315,6 @@ class PluginSystemTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertTrue(result.data["is_admin"])
 
-        repo_plugin = ROOT / "plugins" / "system-info"
-        with patch.dict(os.environ, {"VCLI_PLUGIN_DIRS": str(repo_plugin.parent)}):
-            with patch.object(plugins, "is_admin", return_value=False):
-                result = plugins.run_action(cfg, "system-info.info", {"detail": True})
-        self.assertEqual(result.returncode, 0, result)
-        self.assertIn("hostname", result.data)
 
     def test_edge_bridge_plugin_endpoints(self) -> None:
         _make_demo_plugin(self.plugin_root)
@@ -432,6 +426,12 @@ class PluginSystemTests(unittest.TestCase):
         self.assertEqual(actions["launcher.detached"]["presentation"]["result_kind"], "log")
         self.assertEqual(actions["launcher.detached"]["presentation"]["width"], 920)
         self.assertIn("package_sha256", launcher_info)
+
+        firewall_info = plugins.read_plugin_directory(ROOT / "plugins" / "firewall")
+        self.assertIn("演示步骤", firewall_info.usage)
+        self.assertIn("usage", firewall_info.to_public_dict())
+        autostart_info = plugins.read_plugin_directory(ROOT / "plugins" / "quick-autostart")
+        self.assertIn("HKCU", autostart_info.usage)
 
         rc, launched = self._invoke("plugin", "run", "launcher.open", "--param", "value=abc", "--json")
         self.assertEqual(rc, 0, launched)

@@ -81,6 +81,7 @@ class PluginAction:
     plugin_name: str
     plugin_version: str
     plugin_description: str
+    usage: str
     category: str
     manifest_path: Path
 
@@ -107,6 +108,7 @@ class PluginInfo:
     name: str
     version: str
     description: str
+    usage: str
     category: str
     root: str
     directory: str
@@ -123,6 +125,7 @@ class PluginInfo:
             "name": self.name,
             "version": self.version,
             "description": self.description,
+            "usage": self.usage,
             "category": self.category,
             "root": self.root,
             "directory": self.directory,
@@ -461,6 +464,12 @@ def _load_plugin_manifest(manifest_path: Path, root: Path) -> PluginInfo:
         raise ValueError(f"{label}: version 格式不合法")
     name = str(raw.get("name") or plugin_id).strip() or plugin_id
     description = str(raw.get("description") or "").strip()
+    usage_raw = raw.get("usage", "")
+    if not isinstance(usage_raw, str):
+        raise ValueError(f"{label}: usage 必须是字符串")
+    if len(usage_raw) > 32768:
+        raise ValueError(f"{label}: usage 不能超过 32768 字符")
+    usage = usage_raw.strip()
     category = str(raw.get("category") or "通用").strip() or "通用"
     runtime = _validate_runtime(raw.get("runtime"), label)
     presentation = _validate_plugin_presentation(raw.get("presentation"), label)
@@ -536,6 +545,7 @@ def _load_plugin_manifest(manifest_path: Path, root: Path) -> PluginInfo:
             plugin_name=name,
             plugin_version=version,
             plugin_description=description,
+            usage=usage,
             category=category,
             manifest_path=manifest_path,
         ))
@@ -549,6 +559,7 @@ def _load_plugin_manifest(manifest_path: Path, root: Path) -> PluginInfo:
         name=name,
         version=version,
         description=description,
+        usage=usage,
         category=category,
         root=str(root),
         directory=str(plugin_dir),
