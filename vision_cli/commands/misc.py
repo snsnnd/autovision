@@ -18,7 +18,7 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser, c
 
     p = hist_sub.add_parser("list", parents=[common], help="按时间倒序列出最近 CLI 调用与变更记录")
     p.add_argument("--project", help="按目标工程名过滤")
-    p.add_argument("--op", help="按操作名关键词过滤（如 attr.set / blueprint）")
+    p.add_argument("--op", dest="op_filter", metavar="OP", help="按操作名关键词过滤（如 attr.set / blueprint）")
     p.add_argument("--trace", dest="trace_id", help="按 flow trace_id 过滤")
     p.add_argument("--mutating-only", action="store_true", help="仅看实际发生落盘/写参/状态变更的记录")
     p.add_argument("--errors-only", action="store_true", help="仅看失败记录")
@@ -27,7 +27,7 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser, c
     p.set_defaults(op="history.list", handler=lambda a: hist_dom.history_list(
         ctx.cfg(a),
         project=a.project,
-        op=a.op,
+        op=a.op_filter,
         trace_id=a.trace_id,
         mutating_only=a.mutating_only,
         errors_only=a.errors_only,

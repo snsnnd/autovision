@@ -1,10 +1,16 @@
 # Topic: Background Host Control & Runtime Verification
 
 ## 1. Non-Intrusive Background Execution & Login/Open
-- Start MVPlatform minimized without stealing focus (or hidden after open; native TCP `18066` starts automatically without needing `--ensure-webapi`):
+- Native 桥接会用 PE 导入/导出核对 `mvp_bridge.exe` 与当前 `MVP_BaseLib.dll`；缺少入口时返回 `BRIDGE_START_FAILED`/`bridge_incompatible` 且不启动进程。Edge 自动模式在 WebApi 可用时跳过不兼容 Native，不显示桥接错误。
+- Check `doctor --native-probe --json`: TCP 18066 alone does not prove a working native protocol. Inspect `native_health.native_online` and `host state`'s optional `native_probe_error`. A `BRIDGE_TIMEOUT` does not prove the kernel is absent.
+- In an isolated Console installation, keep the XML under `<bin-dir>/Project`. Use `host start --target console --project <name>` then `host verify --target console --project <name> --transport native --json`. The CLI supplies the `.xml` suffix. A running process alone is insufficient.
+- `daemon exec` resolves each directory from the inner command, then explicit outer flags, then the daemon's bound roots. Check the resolved `project info` path. `history list --op project.info` filters events without changing the `history.list` response operation.
+- Start MVPlatform minimized without stealing focus (or hidden after open):
   `python -m vision_cli host start --project <name> --window minimized --run --json`
   `python -m vision_cli host start --project <name> --window hidden --run --json`
+- Preview `host start --project <name> --dry-run --json` to see `load_method`. For local GUI projects in `<bin-dir>/Project` with `AutoRun=false`, the CLI can load the full XML filename directly. Verify `host verify --project <name> --transport native --json` before relying on the tree.
 - `host start` now runs strict, resource-aware `project validate` first and refuses to launch on failure; use `--skip-preflight` only for an explicit override.
+- A `LinkAttr` on a 图像检测器's 用户注释 can crash attribute enumeration. `host start` with a project and `host open` submission block this binding even with preflight skipped. Preview `comp link <project> <detector>.用户注释 --clear` first.
 - Confirm MVPlatform's startup `"登录"` modal or open a project in an already running host:
   `python -m vision_cli host login --json`
   `python -m vision_cli host open <name> --json`
@@ -15,13 +21,15 @@
 - Opt-in kernel probe (default `doctor` is file/port-only and never initializes the kernel):
   `python -m vision_cli doctor --native-probe --json`
   `native_kernel_ready` requires probe/tree/licence evidence; `license_ok=null` means unverified in connect mode.
+  Check `native_health.runtime_dll_matches`, `runtime_version`, `bridge_version`, `components_count` and, on timeout, `error.bridge_stage` when available. An empty tree can still pass protocol discovery.
 - Native host lifecycle without GUI dialogs (each verifies readback):
   `python -m vision_cli host native-state --json`
   `python -m vision_cli host native-open <project>.xml --json`
   `python -m vision_cli host native-save [<project>.xml] --json`
   `python -m vision_cli host native-start --json` / `host native-stop --json`
   `python -m vision_cli host native-path --json`
-  Open/save/start/stop poll the kernel and fail if the expected project/状态 is not reached.
+  Open/save/start/stop poll the kernel and fail if the expected project/状态 is not reached. `native-open` requires a matching name and nonempty tree; cold-start success alone does not establish hot-switch support.
+  With DLL 2.5.2701.0 or 2.5.2726.0, `native-open` verifies the current project only. For an idle local GUI use `host open <name> --restart --transport native --json` to quit and restart the host via StartProject. Check `previous_pid`, `pid`, `components_count` and `write_state`. Resolve save prompts manually; if unknown, check `host status` and `host native-state` before retrying. Console requires separate stop and start. `host native-save` strictly checks XML; on mismatch inspect `repair_plan` before any further write. Native `snap --png` uses encoded PNG. `collect` recognizes running state `2` without `--allow-stopped`.
 - Remote images (connect mode) come from `ISP_GETCURRENTIMAGE(304)` / `IPO_GETOUTPUTIMAGE(305)` as a 48-byte `IMAGE_REPORT_DATA` header + pixels; never dereference the local `pImageBuff` pointer in a remote process.
 - Verify host process path, loaded project (`组件管理器.当前工程名称`), runtime transport (`MVP_BaseLib` TCP `18066` via `mvp_bridge.exe` when available, else WebApi), and component tree:
   `python -m vision_cli host verify --project <name> --json`
@@ -66,6 +74,8 @@
   `python -m vision_cli daemon stop --json`
 - Multi-camera collection must name every source explicitly; missing/duplicate `camera_id` is rejected instead of guessed:
   `python -m vision_cli collect start --project <p> --sources-file sources.json --json`
+
+  Edge 客户端按 MVP 目录切换实例，监测组忽略旧 `transport` 设置，自动优先使用本实例 WebApi、再尝试本实例 Native；检测器读图独立回退，写操作不跨通道重试。查看 `stats[组ID].transport` 确认实际通道，定时组 `interval_ms`、`p95_ms` 是最近最多 500 个间隔的平均和 P95 周期（毫秒），不是图像帧率。Native ≤10 ms 默认按短批次检查工程和运行状态（最多 24 条，目标窗口 32 ms），校验失败整批丢弃，无法排除批内短暂切换后恢复。1 ms 单指标可用 `sample.burst`，旧桥自动使用 `get`。需逐次核对时将工作状态列为指标；同帧需求优先使用共享内存。
   `sources.json`: `[{"camera_id":"cam-top","snap_comp":"检测器-1"},{"camera_id":"cam-bottom","shm_name":"cam_bottom"}]`
   Daemon jobs persist under `.state/collector_jobs/` and running jobs are restored after restart; daemon start is single-instance via `.state/daemon/daemon.lock`. A warm kernel session can be held by the daemon via `/v1/native/open|request|close|status`.
 - Persistent long-task Jobs (not collector jobs) are durable under `.state/jobs/<job_id>/`: `POST /v1/jobs {argv,priority,resources,max_retries,idempotent}` queues a CLI argv, `GET /v1/jobs[?status=&limit=]` / `GET /v1/jobs/<id>` inspect it, `GET /v1/jobs/<id>/events?after_seq=N` is a durable SSE backlog + live tail ending at `done`, and `POST /v1/jobs/<id>/control {action:pause|resume|cancel}` cooperates at safe checkpoints. One worker runs, priority is higher-first/FIFO, resource strings (e.g. `host:<name>`, `gpu:<id>`) lease atomically, and transient error codes retry only when `max_retries` allows. After a daemon restart, queued jobs resume; jobs that had started become `interrupted` unless explicitly idempotent and requeued. Token is required (`?token=` allowed for SSE only).

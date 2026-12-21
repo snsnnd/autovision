@@ -127,7 +127,7 @@ python -m vision_cli algo tune-runs report 20260102_000000_live-tune_bbbb --out 
 python -m vision_cli algo live-tune --project demo --component Tool-1 --space '{"阈值":[1,2]}' --objective '{"metric":"分数","goal":"maximize"}' --confirm-live --progress --json
 ```
 
-- live-host 阶段：`project check`、`checkpoint`、`candidate i/N`（含 params/status/score）、`apply-best` 或 `restore baseline`、`run record`。
+- live-host 阶段：`project check`、`checkpoint`、`candidate i/N`（含 params/status/score）、`apply-best` 或 `restore baseline`、`run record`。检查点只覆盖搜索空间参数（含条件参数），缺项时在候选写入前中止；逐帧变化的指标不随组件整体回滚。
 - isolated 阶段：`workspace plan`、`workspace materialize`、`temp host start`、`temp host ready`、`live tuning`、`host stop`、`workspace discard`、`run record`；内层 live-host 候选进度也会透传。
 - plan-only（未加 `--confirm-live`）不写入宿主：isolated 模式只输出 workspace 计划行，live 模式不产生阶段行。
 - 进度回调是诊断用途：回调自身异常会被吞掉，不影响命令结果；`KeyboardInterrupt` 不会被吞掉，仍会进入既有 `finally` 的 checkpoint 回滚 / 临时宿主停止路径。

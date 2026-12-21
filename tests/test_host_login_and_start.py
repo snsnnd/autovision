@@ -253,6 +253,17 @@ class ElevateAndCliDispatchTests(unittest.TestCase):
 
 
 class LoginAndOpenDialogTests(unittest.TestCase):
+    def test_loading_does_not_send_http_to_native_listener(self) -> None:
+        with (
+            mock.patch.object(win_ui, "running_processes", return_value=[SimpleNamespace(pid=42)]),
+            mock.patch.object(win_ui, "top_windows", return_value=[]),
+            mock.patch.object(hc, "listening_ports_for_exe", return_value=[18066, 8090]),
+            mock.patch.object(hc, "get_attributes", return_value={"组件管理器.当前工程名称": "demo.xml"}) as get,
+        ):
+            result = win_ui._wait_project_loaded(Path("host.exe"), Path("demo.xml"), timeout=1)
+        self.assertEqual(result["matched_by"], "webapi")
+        get.assert_called_once_with(hc.base_of(8090), ["组件管理器.当前工程名称"])
+
     def test_login_clicks_confirm_button_ignoring_spaces_and_waits_for_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg, _exe, _proj = _make_fake_env(Path(tmp))
@@ -438,6 +449,59 @@ class LoginAndOpenDialogTests(unittest.TestCase):
 
 
 class StartHostAndCfgTests(unittest.TestCase):
+    def test_local_gui_uses_filename_and_checks_listener_before_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, _, _ = _make_fake_env(Path(tmp))
+            config = "<MainConfig><MVPServerIP>local</MVPServerIP><StartProject/><AutoRun>{}</AutoRun></MainConfig>"
+            cfg.cfg_path.write_text(config.format("true"), encoding="utf-8")
+            self.assertEqual(win_ui.start_host(cfg, project="demo", dry_run=True)["load_method"], "dialog")
+            cfg.cfg_path.write_text(config.format("false"), encoding="utf-8")
+            plan = win_ui.start_host(cfg, project="demo", dry_run=True)
+            self.assertEqual(plan["load_method"], "StartProject")
+            self.assertEqual(win_ui.cfg_values(cfg.cfg_path)["StartProject"], "")
+            with (
+                mock.patch.object(win_ui, "running_processes", return_value=[]),
+                mock.patch.object(win_ui, "_popen_host", return_value=SimpleNamespace(pid=42)),
+                mock.patch.object(win_ui, "_confirm_login_and_wait_main", return_value=(False, 10)),
+                mock.patch.object(win_ui, "send_command") as dialog,
+                mock.patch.object(hc, "discover_base", return_value="native://127.0.0.1:18066"),
+                mock.patch.object(hc, "listening_endpoints_for_exe", return_value=[{"pid": 42, "port": 18066}]) as ports,
+                mock.patch.object(hc, "get_attributes", return_value={"组件管理器.当前工程名称": "demo.xml"}),
+                mock.patch.object(hc, "get_components", return_value=["检测器-1"]) as tree,
+                mock.patch.object(hc, "set_attributes_verified") as write,
+            ):
+                result = win_ui.start_host(cfg, project="demo")
+                self.assertEqual(result["load_method"], "StartProject")
+                self.assertEqual(win_ui.cfg_values(cfg.cfg_path)["StartProject"], "demo.xml")
+                tree.assert_called_once()
+                ports.return_value = [{"pid": 43, "port": 18066}]
+                with self.assertRaisesRegex(RuntimeFailure, "18066"):
+                    win_ui.start_host(cfg, project="demo", run=True)
+                dialog.assert_not_called()
+                write.assert_not_called()
+
+    def test_console_loads_xml_filename_and_rejects_empty_tree_before_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, _, _ = _make_fake_env(Path(tmp))
+            (cfg.bin_dir / "MVP_Console.exe").write_bytes(b"MZ")
+            config = cfg.bin_dir / "MVP_Console.cfg"
+            config.write_text("<MainConfig><StartProject>old</StartProject></MainConfig>", encoding="utf-8")
+            with (
+                mock.patch.object(win_ui, "running_processes", return_value=[]),
+                mock.patch.object(win_ui, "_popen_host", return_value=SimpleNamespace(pid=11)),
+                mock.patch.object(hc, "listening_endpoints_for_exe", return_value=[{"pid": 11, "port": 18066}]),
+                mock.patch.object(hc, "discover_base", return_value="native://127.0.0.1:18066"),
+                mock.patch.object(hc, "get_attributes", return_value={
+                    "组件管理器.当前工程名称": "demo.xml", "组件管理器.工作状态": "1",
+                }),
+                mock.patch.object(hc, "get_components", return_value=[]),
+                mock.patch.object(hc, "set_attributes_verified") as write,
+            ):
+                with self.assertRaisesRegex(RuntimeFailure, "组件树为空"):
+                    win_ui.start_host(cfg, target="console", project="demo", run=True)
+                self.assertEqual(win_ui.cfg_values(config)["StartProject"], "demo.xml")
+                write.assert_not_called()
+
     def test_start_host_full_flow_with_webapi_retry_and_camera_autostart(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg, exe, _proj = _make_fake_env(Path(tmp))
@@ -639,6 +703,117 @@ class PolicyGateHostTests(unittest.TestCase):
         comps = xs.top_component_map(doc.text)
         self.assertNotIn("自定义预处理-5", comps)
         self.assertEqual(xs.get_list(comps["图像预处理工具"], "创建的组件"), [])
+
+
+class HostAutoStartAttachTests(unittest.TestCase):
+    def test_webapi_only_after_run_uses_start_project_menu_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, _exe, _proj = _make_fake_env(Path(tmp))
+            cfg.cfg_path.write_text(
+                "<MainConfig><MVPServerIP>local</MVPServerIP><StartProject/><AutoRun>false</AutoRun></MainConfig>",
+                encoding="utf-8",
+            )
+            proc = SimpleNamespace(pid=77)
+            phase = {"menu": False}
+
+            def fake_discover(_exe, **_kw):
+                if not phase["menu"]:
+                    raise RuntimeFailure("webapi not listening before project run")
+                return "http://127.0.0.1:80/mvp/"
+
+            def fake_menu(_exe):
+                phase["menu"] = True
+                return {"method": "menu_command", "command_id": 123, "label": "启动工程"}
+
+            with (
+                mock.patch.object(win_ui, "running_processes", return_value=[]),
+                mock.patch.object(win_ui, "_popen_host", return_value=proc),
+                mock.patch.object(win_ui, "_confirm_login_and_wait_main", return_value=(False, 10)),
+                mock.patch.object(win_ui, "_start_project_via_menu", side_effect=fake_menu) as menu,
+                mock.patch.object(hc, "discover_base", side_effect=fake_discover),
+                mock.patch.object(hc, "get_attributes", return_value={
+                    "组件管理器.当前工程名称": "demo.xml", "组件管理器.工作状态": "正在运行",
+                }),
+                mock.patch.object(hc, "get_components", return_value=["组件管理器"]),
+                mock.patch.object(hc, "set_attributes_verified") as write,
+                mock.patch("time.sleep"),
+            ):
+                result = win_ui.start_host(cfg, project="demo", run=True)
+            self.assertTrue(result["started"])
+            self.assertEqual(result["state"], "正在运行")
+            self.assertEqual(result["menu_start"]["label"], "启动工程")
+            self.assertEqual(result["load_method"], "StartProject")
+            menu.assert_called_once()
+            write.assert_not_called()
+
+    def test_start_host_attaches_running_host_and_runs_stopped_project(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, exe, _proj = _make_fake_env(Path(tmp))
+            proc = SimpleNamespace(pid=88)
+            state = {"val": "空闲状态"}
+
+            def fake_set(_base, pairs):
+                for k, v in pairs:
+                    if k == "组件管理器.启停开关" and v == "true":
+                        state["val"] = "正在运行"
+                return {"writes": []}
+
+            with (
+                mock.patch.object(win_ui, "running_processes", return_value=[proc]),
+                mock.patch.object(win_ui, "_ensure_uipi_for_procs"),
+                mock.patch.object(win_ui, "_confirm_login_and_wait_main", return_value=(False, 10)),
+                mock.patch.object(hc, "discover_base", return_value="http://127.0.0.1:80/mvp/"),
+                mock.patch.object(hc, "get_attributes", side_effect=lambda _b, keys: {
+                    "组件管理器.当前工程名称": "demo.xml",
+                    "组件管理器.工作状态": state["val"],
+                }),
+                mock.patch.object(hc, "get_components", return_value=["组件管理器"]),
+                mock.patch.object(hc, "set_attributes_verified", side_effect=fake_set) as write,
+                mock.patch.object(win_ui, "_popen_host") as popen,
+                mock.patch("time.sleep"),
+            ):
+                result = win_ui.start_host(cfg, project="demo", run=True)
+            self.assertTrue(result["attached"])
+            self.assertTrue(result["already_running"])
+            self.assertEqual(result["state"], "正在运行")
+            self.assertEqual(result["load_method"], "attach")
+            popen.assert_not_called()
+            self.assertIn(("组件管理器.启停开关", "true"), write.call_args.args[1])
+
+    def test_start_host_attaches_running_host_without_project_by_opening_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, _exe, _proj = _make_fake_env(Path(tmp))
+            proc = SimpleNamespace(pid=99)
+            phase = {"opened": False}
+
+            def fake_discover(_exe, **_kw):
+                if not phase["opened"]:
+                    raise RuntimeFailure("no webapi")
+                return "http://127.0.0.1:80/mvp/"
+
+            def fake_open(*_a, **_kw):
+                phase["opened"] = True
+                return {"opened": True, "load_method": "dialog"}
+
+            with (
+                mock.patch.object(win_ui, "running_processes", return_value=[proc]),
+                mock.patch.object(win_ui, "_ensure_uipi_for_procs"),
+                mock.patch.object(win_ui, "_confirm_login_and_wait_main", return_value=(False, 10)),
+                mock.patch.object(win_ui, "open_project", side_effect=fake_open) as opener,
+                mock.patch.object(hc, "discover_base", side_effect=fake_discover),
+                mock.patch.object(hc, "get_attributes", return_value={
+                    "组件管理器.当前工程名称": "demo.xml", "组件管理器.工作状态": "正在运行",
+                }),
+                mock.patch.object(hc, "get_components", return_value=["组件管理器"]),
+                mock.patch.object(hc, "set_attributes_verified"),
+                mock.patch("time.sleep"),
+            ):
+                result = win_ui.start_host(cfg, project="demo", run=True)
+            self.assertTrue(result["attached"])
+            self.assertTrue(result["opened"])
+            self.assertEqual(result["load_method"], "attach_open")
+            opener.assert_called_once()
+            self.assertEqual(opener.call_args.kwargs["backend"], "auto")
 
 
 if __name__ == "__main__":

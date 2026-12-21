@@ -686,6 +686,7 @@ def project_validate(
             "syntax_valid": bool(report.stats.get("syntax_valid", report.ok)),
             "mvp_structure_valid": bool(report.stats.get("mvp_structure_valid", report.ok)),
             "resources_ready": resources_ok,
+            "resource_entries": res_entries,
             "missing_resources": missing_res,
             "companion": companion,
             "camera_para": camera_para,
@@ -789,6 +790,17 @@ def _apply_sync_plan(
 ) -> tuple[Path, dict[str, Any]]:
     """Compile a declarative JSON sync plan into one atomic ProjectDocument transaction."""
     dst = cfg.resolve_project_file(project)
+    if "repair_verify_len" in plan:
+        if plan["repair_verify_len"] is not True or len(plan) != 1:
+            raise UsageError("repair_verify_len 必须为 true 且不能与其他同步操作混用")
+        doc = xs.ProjectDocument.open(dst)
+        if "VerifyFileLen" in doc.text or not doc.text.startswith('<Component name="组件管理器"'):
+            raise ValidationError("仅支持缺少 VerifyFileLen 且以组件管理器开头的原生工程")
+        # Preserve every byte of the exported body. commit calculates the GBK
+        # length and validates the complete candidate before taking the lock.
+        doc.text = "<VerifyFileLen>0</VerifyFileLen>" + xs.newline_of(doc.text) + doc.text
+        doc.actions.append("补齐原生工程缺失的 VerifyFileLen，按 GBK 字节数重算")
+        return dst, doc.commit(apply=apply, backup_root=cfg.backup_dir, strict=True)
     if plan.get("create_blank"):
         doc = xs.ProjectDocument.blank(dst)
     else:

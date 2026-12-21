@@ -1,5 +1,7 @@
 # CLI 现场部署自检工具：`cam` 与 `comm`
 
+Windows PowerShell 网卡枚举显式使用 UTF-8 输出。`cam nic-list` 的 `interface` 保留中文及空格，可原样带引号传给 `cam nic-set` 做预览；对照 `previous` 中的 `index` 确认目标。
+
 ## 1. 职责与入口
 
 提供两条与工程现场部署直接相关、独立可用的轻量工具链：

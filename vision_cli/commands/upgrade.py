@@ -67,3 +67,27 @@ def register(
             hub_timeout=a.hub_timeout,
         ),
     )
+
+    p = sub.add_parser(
+        "edge-update",
+        parents=[common],
+        help="按清单校验并切换 AutoVision Edge 版本化运行包（默认预览；--apply 才下载替换；--restart 延迟重启客户端）",
+    )
+    p.add_argument("--manifest", required=True, help="更新清单 latest.json 的本地路径或 HTTPS/HTTP URL")
+    p.add_argument("--root", help=r"Edge 安装根目录（默认 %%LOCALAPPDATA%%\AutoVisionEdge）")
+    p.add_argument("--keep-releases", type=int, default=2, help="保留的 release 数量（默认 2）")
+    p.add_argument("--apply", action="store_true", help="下载运行包、校验 SHA-256 并切换 current.txt")
+    p.add_argument("--restart", action="store_true", help="切换后延迟重启正在运行的 Edge 客户端")
+    p.add_argument("--restart-delay", type=float, default=6.0, help="重启前等待秒数（默认 6）")
+    p.set_defaults(
+        op="edge-update.run",
+        handler=lambda a: upgrade_dom.edge_update(
+            ctx.cfg(a),
+            manifest=a.manifest,
+            root=a.root,
+            keep_releases=a.keep_releases,
+            apply=a.apply,
+            restart=a.restart,
+            restart_delay_seconds=a.restart_delay,
+        ),
+    )

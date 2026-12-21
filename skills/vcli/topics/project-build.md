@@ -17,6 +17,7 @@
 ## 3. One-Transaction Sync, Declarative Blueprints, Effect Tiers & Lifecycle
 - Prefer `project blueprint-apply --spec <bp.json> --apply --json` (computes DAG canvas layout, orthogonal wires, slot expansion, and validates in one transaction) or `project blueprint-export <proj> --json` to reverse-engineer an existing XML into a concise blueprint JSON.
 - Lower-level plan execution: `project sync <project> --plan <plan.json> --apply --json`.
+- For a missing `VerifyFileLen` in a native export, preview the standalone `{"repair_verify_len":true}` plan with `project sync <project> --plan repair.json --verbose`. Stop the host before `--apply`, then validate with `--strict --with-resources`. Never bind `图像检测器.用户注释` via `LinkAttr`; strict validation rejects it.
 - `route set ... --line` auto-computes orthogonal coordinates when source/target rects are laid out left-to-right and `--points` is omitted (explicit `--points` format: `"n,(x1,y1),(x2,y2),..."`).
 - `tool del <project> <detector> <tool> --apply --json` cleans display tool refs and purges the orphan tool node by default (pass `--keep-component` to retain the XML node).
 - Always check `data.applied === true` and `data.effect_tier` (`previewed` vs `applied_to_disk`).

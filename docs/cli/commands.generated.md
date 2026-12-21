@@ -89,6 +89,7 @@
 | `doc show` | `doc.show` | 按标题/组件名读取清洗后的帮助文档（自动聚合 CHM 目录子页并支持分页） |
 | `doctor` | `doctor` | 检查运行环境、DLL 与工程持有进程（支持 --repair-webapi） |
 | `doctor session` | `doctor.session` | 只读诊断当前用户会话/完整性级别/窗口站/OpenSSH/宿主是否同会话 |
+| `edge-update` | `edge-update.run` | 按清单校验并切换 AutoVision Edge 版本化运行包（默认预览；--apply 才下载替换；--restart 延迟重启客户端） |
 | `env inventory` | `env.inventory` | 只读扫描 MVP 部署目录，按 project/dependencies/machine_config/evidence/unknown 生成环境清单 |
 | `env plan` | `env.plan` | 读取环境清单并生成恢复计划（只读，不复制文件） |
 | `env restore` | `env.restore` | 按环境清单恢复 project/dependencies/machine_config 到隔离目录（默认预览，加 --apply 复制） |
@@ -176,8 +177,11 @@
 | `hub releases` | `hub.releases` | 列出仓库下的 Release 发布快照 |
 | `hub remote-diagnose` | `hub.remote_diagnose` | 触发远端现场健康诊断与 NG 拼图采集 Job（默认预览，加 --apply 入队） |
 | `hub repos` | `hub.repos` | 列出 Hub 仓库 |
+| `hub runner-delete` | `hub.runner_delete` | 永久删除已停用且无运行中任务的 Hub Runner（默认预览，加 --apply 生效） |
 | `hub runner-register` | `hub.runner_register` | 注册现场 Runner 并可选保存 hub_runner_* 凭据（默认预览，加 --apply 生效） |
-| `hub runner-run` | `hub.runner_run` | 在现场工控机运行 Option A 兼容 Hub Runner（轮询领取并执行部署/检测任务） |
+| `hub runner-restore` | `hub.runner_restore` | 将 disabled 的 Hub Runner 恢复为 ready（默认预览，加 --apply 生效） |
+| `hub runner-run` | `hub.runner_run` | 在现场工控机运行机器级 Option A Hub Runner；支持多实例注册表、任务实例路由与 --default-instance |
+| `hub runner-update` | `hub.runner_update` | 更新 Hub Runner 名称/平台/标签/最大并发/状态（If-Match CAS，默认预览，加 --apply 生效） |
 | `hub runners` | `hub.runners` | 列出已注册的 Hub Runner（需管理员） |
 | `hub runtime-publish` | `hub.runtime_publish` | 上传显式运行时制品包（默认预览，加 --apply 提交） |
 | `hub runtime-pull` | `hub.runtime_pull` | 拉取运行时制品到隔离目录（默认预览，加 --apply 落盘） |
@@ -191,6 +195,15 @@
 | `memo triggers-set` | `memo.triggers_set` | 自定义各分层 memo 自动提示触发命令（默认预览，加 --apply 生效） |
 | `memo triggers-show` | `memo.triggers_show` | 查看默认及自定义的宏观/中观/微观 memo 自动透出触发规则 |
 | `onboard` | `onboard` | Agent 首轮自举：环境/宿主/缓冲区态势 + 规则与可执行工作流剧本 |
+| `plugin install` | `plugin.install` | 从 Hub 插件市场安装插件（默认预览，加 --apply 下载解压） |
+| `plugin list` | `plugin.list` | 列出外挂插件及可用小工具动作（只读） |
+| `plugin market` | `plugin.market` | 浏览 Hub 插件市场列表（只读） |
+| `plugin publish` | `plugin.publish` | 打包本地插件目录并发布到 Hub 插件市场（默认预览，加 --apply 上传） |
+| `plugin run` | `plugin.run` | 执行外挂插件动作（mutating 动作必须显式 --apply） |
+| `plugin show` | `plugin.show` | 查看外挂插件/动作的说明、参数与危险级别（只读） |
+| `plugin uninstall` | `plugin.uninstall` | 卸载本地插件目录（默认预览，加 --apply 删除） |
+| `plugin update` | `plugin.update` | 从 Hub 插件市场更新已安装插件（默认预览，加 --apply 替换） |
+| `plugin validate` | `plugin.validate` | 校验外挂插件清单与入口（只读） |
 | `project acceptance` | `project.acceptance` | 只读验收工程、工作区和可选运行时，不启动或停止宿主 |
 | `project backup` | `project.backup` | 备份工程 XML 及指纹到 state/backups |
 | `project blueprint-apply` | `project.blueprint_apply` | 声明式工程蓝图编译（自动 DAG 排版+正交连线+校验，加 --apply 落盘） |

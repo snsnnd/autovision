@@ -3,6 +3,7 @@
 Distilled from `MVP-PCP联调配置手册` and `<bin_dir>/文档/Qapp/`.
 
 ## 0. Pre-Launch Link Self-Test (`vcli comm` & `vcli cam`)
+- `cam nic-list --json` preserves Chinese aliases. Quote the exact `interface` value, including spaces, and compare `previous[].index` in the `cam nic-set` preview.
 - Check local COM port existence & exclusive lock before opening MVPlatform:
   `python -m vision_cli comm serial-list --json`
   `python -m vision_cli comm serial-test COM8 --baud 9600 --send "PING" --json`

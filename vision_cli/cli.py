@@ -70,6 +70,7 @@ ui_dom = _LazyModule(".domains.ui")
 upgrade_dom = _LazyModule(".domains.upgrade")
 env_dom = _LazyModule(".domains.env")
 experiment_dom = _LazyModule(".domains.experiment")
+plugin_dom = _LazyModule(".domains.plugin")
 
 # The exception class is tiny and is referenced in except clauses.
 from .elevate import ElevationRequiredError  # noqa: E402
@@ -91,11 +92,20 @@ def _json_object_arg(raw: str, label: str) -> dict:
 
 
 def _cfg_from_args(args: argparse.Namespace) -> RuntimeConfig:
-    return RuntimeConfig.load(
+    base = RuntimeConfig.load(
         bin_dir=getattr(args, "bin_dir", None),
         project_dir=getattr(args, "project_dir", None),
         state_dir=getattr(args, "state_dir", None),
     )
+    selector = getattr(args, "instance", None)
+    if not selector:
+        return base
+    from . import machine_instances
+    from .errors import UsageError
+
+    if any(getattr(args, key, None) is not None for key in ("bin_dir", "project_dir")):
+        raise UsageError("--instance 不能与 --bin-dir/--project-dir 同时指定")
+    return machine_instances.resolve_instance(base, selector)["cfg"]
 
 
 def _route_from_args(args: argparse.Namespace):
@@ -236,6 +246,8 @@ def _build_common_parser() -> argparse.ArgumentParser:
     common.add_argument("--bin-dir", default=argparse.SUPPRESS, help="覆盖 MVPlatform 运行目录（默认 D:\\vision_work\\bin_win64）")
     common.add_argument("--project-dir", default=argparse.SUPPRESS, help="覆盖工程 XML 目录（默认 <bin-dir>\\Project）")
     common.add_argument("--state-dir", default=argparse.SUPPRESS, help="覆盖备份/证据存储目录（默认 D:\\vision_work\\harness\\.state）")
+    common.add_argument("--instance", default=argparse.SUPPRESS, metavar="ID_OR_NAME",
+                        help="选择本机 MVP 实例（默认 main；由主状态目录 ipc_client.json 注册表解析）")
     common.add_argument("--elevate", action="store_true", default=argparse.SUPPRESS, help="显式通过 Windows UAC 以管理员身份执行当前命令")
     common.add_argument("--no-elevate", action="store_true", default=argparse.SUPPRESS, help="禁用自动 UAC 提权重试（遇到 WinError 740/5 直接报错）")
     common.add_argument("--via-daemon", action="store_true", default=argparse.SUPPRESS, help="强制通过常驻 daemon 进程内 RPC 执行（若 daemon 未运行则报错）")
@@ -290,6 +302,7 @@ def _command_context() -> commands.CommandContext:
             "state": state_dom,
             "hub": hub_dom,
             "env": env_dom,
+            "plugin": plugin_dom,
             "ui": ui_dom,
             "upgrade": upgrade_dom,
         },
@@ -583,6 +596,7 @@ def main(argv: list[str] | None = None) -> int:
             "collect.start",
             "collect.stop",
             "collect.status",
+            "plugin.run",
             "ui.launch",
         )
     ):

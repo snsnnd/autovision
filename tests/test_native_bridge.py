@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,12 +67,68 @@ class NativeTransportUnitTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    def test_incompatible_bridge_is_rejected_before_spawning(self) -> None:
+        bridge = self.root / "mvp_bridge.exe"
+        bridge.write_bytes(b"MZ")
+        fake = {"compatible": False, "reason": "missing_exports",
+                "missing_imports": ["?MVP_Initial@@YA_N_NPEAD0@Z"]}
+        with (
+            mock.patch.object(nc, "find_native_bridge", return_value=bridge),
+            mock.patch.object(nc, "native_bridge_compatibility", return_value=fake),
+            mock.patch.object(subprocess, "run") as run,
+        ):
+            with self.assertRaises(RuntimeFailure) as ctx:
+                nc.run_bridge(self.cfg, ["tree"])
+        self.assertEqual(ctx.exception.details["reason"], "bridge_incompatible")
+        run.assert_not_called()
+
+    def test_real_bridge_import_check_recognizes_known_kernel_versions(self) -> None:
+        bridge = nc.find_native_bridge(None)
+        old_bin = Path(r"D:\vision_work\bin_win64-MASK-TEST")
+        new_bin = Path(r"D:\vision_work\bin_win64")
+        if bridge is None or not bridge.is_file() or not (old_bin / "MVP_BaseLib.dll").is_file():
+            self.skipTest("Requires built bridge and local 2.4/2.5 runtime DLLs")
+        old_cfg = RuntimeConfig.load(bin_dir=old_bin, project_dir=old_bin / "Project", state_dir=self.state_dir)
+        compat = nc.native_bridge_compatibility(old_cfg, bridge)
+        self.assertFalse(compat["compatible"])
+        self.assertIn("?MVP_Initial@@YA_N_NPEAD0@Z", compat["missing_imports"])
+        if (new_bin / "MVP_BaseLib.dll").is_file():
+            new_cfg = RuntimeConfig.load(bin_dir=new_bin, project_dir=new_bin / "Project", state_dir=self.state_dir)
+            self.assertTrue(nc.native_bridge_compatibility(new_cfg, bridge)["compatible"])
+
     def test_parse_native_url_helpers(self) -> None:
         self.assertTrue(nc.is_native_url("native://127.0.0.1:18066"))
         self.assertFalse(nc.is_native_url("http://127.0.0.1:8080"))
         self.assertEqual(nc.parse_native_host("native://127.0.0.1:18066"), "127.0.0.1")
         self.assertEqual(nc.parse_native_host("native://10.0.0.9:18066/"), "10.0.0.9")
         self.assertEqual(nc.parse_native_host(None), "127.0.0.1")
+
+    def test_health_distinguishes_wrong_dll_empty_tree_and_timeout_stage(self) -> None:
+        payload = {"tree_ok": True, "tree": {"components": []}, "runtime_version": "2.5.2701.0",
+                   "runtime_dll_path": str(self.root / "other" / "MVP_BaseLib.dll")}
+        with (
+            mock.patch.object(nc, "find_native_bridge", return_value=self.root / "bridge.exe"),
+            mock.patch.object(nc, "native_tcp_alive", return_value=True),
+            mock.patch.object(subprocess, "run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps({"ok": True, "data": payload}).encode())
+            result = nc.native_health(self.cfg, probe=True)
+            self.assertTrue(result["native_online"])
+            self.assertEqual(result["components_count"], 0)
+            self.assertFalse(result["runtime_dll_matches"])
+            run.side_effect = subprocess.TimeoutExpired([], 1, stderr=b"VCLI_STAGE:initial\r\nVCLI_STAGE:project\r\n")
+            error = nc.native_health(self.cfg, probe=True)["error"]
+            self.assertEqual(error["bridge_stage"], "project")
+
+    def test_catalog_only_for_metadata_requests_on_supported_bridge(self) -> None:
+        health = {"bridge_version": "vcli-mvp-bridge-2.0.0", "capabilities": {"catalog": True}}
+        base = hc.RuntimeBase("native://127.0.0.1:18066", cfg=self.cfg, native_health=health)
+        with mock.patch.object(nc, "run_bridge", return_value={"attributes": [{"name": "阈值", "type_id": 1}]}) as run:
+            self.assertEqual(hc.get_component_info(base, "a", metadata_only=True)["by_name"]["阈值"]["type"], 1)
+            hc.get_component_info(base, "a")
+            health.clear()
+            hc.get_component_info(base, "a", metadata_only=True)
+            self.assertEqual([c.args[1][0] for c in run.call_args_list], ["catalog", "attrs", "attrs"])
 
     def test_discover_base_prefers_native_18066_without_webapi_port(self) -> None:
         health = {"native_online": True, "kernel_ready": True, "tcp_open": True}
@@ -102,6 +159,16 @@ class NativeTransportUnitTests(unittest.TestCase):
         self.assertEqual(getattr(base, "evidence", {}).get("actual_transport"), "http")
         self.assertEqual(getattr(base, "evidence", {}).get("fallback_reason"), "native_probe_failed")
 
+    def test_edge_base_does_not_probe_incompatible_bridge(self) -> None:
+        with (
+            mock.patch.object(hc, "listening_ports_for_exe", return_value=[18066]),
+            mock.patch.object(nc, "native_bridge_compatibility", return_value={"compatible": False}),
+            mock.patch.object(nc, "native_health") as probe,
+        ):
+            with self.assertRaisesRegex(RuntimeFailure, "WebApi"):
+                hc.edge_base(self.exe_path, self.cfg)
+        probe.assert_not_called()
+
     def test_discover_base_respects_vcli_no_native_and_http_fallback(self) -> None:
         with (
             mock.patch.dict(os.environ, {"VCLI_NO_NATIVE": "1"}, clear=False),
@@ -112,6 +179,29 @@ class NativeTransportUnitTests(unittest.TestCase):
         ):
             base = hc.discover_base(self.exe_path, timeout=0.5)
         self.assertEqual(base, "http://127.0.0.1:8080/mvp/")
+
+    def test_timeout_hint_only_reuses_verified_http_for_same_process(self) -> None:
+        timeout = {"native_online": False, "tcp_open": True, "error": {"code": "BRIDGE_TIMEOUT"}}
+        with (
+            mock.patch.dict(os.environ, {"VCLI_NO_NATIVE": ""}),
+            mock.patch.object(hc, "_native_timeout", None),
+            mock.patch.object(hc, "_native_listener_pid", return_value=10) as owner,
+            mock.patch.object(hc, "listening_ports_for_exe", return_value=[18066, 8090]),
+            mock.patch.object(nc, "native_health", return_value=timeout) as probe,
+            mock.patch.object(hc, "post_json", return_value=(200, {"compNames": ["cam"]})) as http,
+        ):
+            hc.discover_base(self.exe_path, cfg=self.cfg)
+            again = hc.discover_base(self.exe_path, cfg=self.cfg)
+            self.assertTrue(again.evidence["native_health"]["cached_timeout"])
+            self.assertEqual(probe.call_count, 1)
+            self.assertEqual(http.call_count, 2)
+            with self.assertRaisesRegex(RuntimeFailure, "探针超时"):
+                hc.discover_base(self.exe_path, cfg=self.cfg, route=hc.RuntimeRoute(transport="native"))
+            self.assertEqual(probe.call_count, 2)
+            owner.return_value = 11
+            probe.return_value = {"native_online": True}
+            self.assertTrue(nc.is_native_url(hc.discover_base(self.exe_path, cfg=self.cfg)))
+            self.assertEqual(http.call_count, 2)
 
     def test_host_client_native_dispatch_and_strict_verify(self) -> None:
         import io

@@ -10,6 +10,7 @@ from .. import hub_bundle as hb
 from .. import hub_client as hc
 from .. import hub_runner as hr
 from .. import hub_ssh as hssh
+from .. import ssh_relay
 from .. import workspace as ws
 from ..config import RuntimeConfig
 from ..envelope import CommandResult, read_stdin_text
@@ -674,13 +675,15 @@ def hub_runtime_publish(
     token: str | None = None,
     timeout: float = 60.0,
     apply: bool = False,
+    repack: bool = False,
 ) -> CommandResult:
     client, settings = _client_from_args(cfg, server=server, token=token, timeout=timeout)
     target_repo = repo or settings.deps_repo_id
     if not target_repo:
         raise UsageError("请通过 --repo 指定运行时仓库")
     data = hb.publish_runtime_to_hub(client, source_root, repo_ref=target_repo, project_hub=project_hub,
-                                     branch=branch, message=message, profile=profile, apply=apply)
+                                     branch=branch, message=message, profile=profile, apply=apply,
+                                     repack=repack)
     summary = data.get("upload_summary") or {}
     text = (
         f"运行时制品{'已发布' if apply else '预览发布'} ({data.get('profile', profile)}): "
@@ -886,6 +889,184 @@ def hub_runner_register(
     )
 
 
+def hub_runner_update(
+    cfg: RuntimeConfig,
+    runner_id: str,
+    *,
+    name: str | None = None,
+    platform: str | None = None,
+    labels: Sequence[str] | None = None,
+    clear_labels: bool = False,
+    max_concurrency: int | None = None,
+    status: str | None = None,
+    version: int | None = None,
+    server: str | None = None,
+    token: str | None = None,
+    timeout: float = 30.0,
+    apply: bool = False,
+) -> CommandResult:
+    """Update Runner routing labels/name/platform/status with If-Match CAS."""
+    clean_id = str(runner_id or "").strip()
+    if not clean_id:
+        raise UsageError("Runner ID 不能为空")
+    if clear_labels and labels:
+        raise UsageError("--clear-labels 不能与 --label 同时使用")
+    parsed_labels: dict[str, str] | None = None
+    if clear_labels:
+        parsed_labels = {}
+    elif labels is not None:
+        parsed_labels = _parse_kv_pairs(labels, flag="--label")
+    if max_concurrency is not None and not 1 <= int(max_concurrency) <= 64:
+        raise UsageError("--max-concurrency 必须在 1–64 之间")
+    if status is not None and status not in ("ready", "draining", "disabled"):
+        raise UsageError("--status 必须为 ready/draining/disabled")
+    patch: dict[str, Any] = {}
+    if name is not None:
+        patch["name"] = name.strip()
+    if platform is not None:
+        patch["platform"] = platform.strip()
+    if parsed_labels is not None:
+        patch["labels"] = parsed_labels
+    if max_concurrency is not None:
+        patch["max_concurrency"] = int(max_concurrency)
+    if status is not None:
+        patch["status"] = status
+    if not patch:
+        raise UsageError("至少需要指定 --name/--platform/--label/--clear-labels/--max-concurrency/--status 之一")
+    client, _ = _client_from_args(cfg, server=server, token=token, timeout=timeout)
+    current = client.get_runner(clean_id)
+    ver = int(version) if version is not None else int(current.get("version") or 0)
+    if not apply:
+        return CommandResult(
+            data={
+                "applied": False,
+                "effect_tier": "previewed",
+                "persisted_to_hub": False,
+                "runner_id": clean_id,
+                "version": ver,
+                "current": {k: current.get(k) for k in
+                            ("id", "name", "platform", "labels", "max_concurrency", "status", "version")},
+                "patch": patch,
+            },
+            text=f"预览更新 Runner: {current.get('name') or clean_id} (version={ver}, patch={patch})",
+        )
+    updated = client.update_runner(clean_id, version=ver, name=patch.get("name"),
+                                   platform=patch.get("platform"), labels=patch.get("labels"),
+                                   max_concurrency=patch.get("max_concurrency"), status=patch.get("status"))
+    local_updated = False
+    path = hc.hub_runner_config_path(cfg)
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, dict) and str(raw.get("runner_id") or "") == clean_id:
+                for key in ("name", "platform", "labels"):
+                    if key in updated:
+                        raw[key] = updated[key] if key != "labels" else dict(updated.get("labels") or {})
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                tmp.replace(path)
+                local_updated = True
+        except (OSError, ValueError):
+            local_updated = False
+    return CommandResult(
+        data={
+            "applied": True,
+            "effect_tier": "applied_to_hub",
+            "persisted_to_hub": True,
+            "runner": {k: v for k, v in updated.items() if k != "access_token"},
+            "local_runner_config_updated": local_updated,
+        },
+        text=f"已更新 Runner: {updated.get('name')} (version={updated.get('version')}, "
+             f"platform={updated.get('platform') or '-'}, labels={updated.get('labels') or {}})",
+    )
+
+
+def hub_runner_restore(
+    cfg: RuntimeConfig,
+    runner_id: str,
+    *,
+    version: int | None = None,
+    server: str | None = None,
+    token: str | None = None,
+    timeout: float = 30.0,
+    apply: bool = False,
+) -> CommandResult:
+    """Restore a disabled Runner to ready."""
+    clean_id = str(runner_id or "").strip()
+    if not clean_id:
+        raise UsageError("Runner ID 不能为空")
+    client, _ = _client_from_args(cfg, server=server, token=token, timeout=timeout)
+    current = client.get_runner(clean_id)
+    ver = int(version) if version is not None else int(current.get("version") or 0)
+    if not apply:
+        return CommandResult(
+            data={
+                "applied": False,
+                "effect_tier": "previewed",
+                "persisted_to_hub": False,
+                "runner_id": clean_id,
+                "version": ver,
+                "current_status": current.get("status"),
+            },
+            text=f"预览恢复 Runner: {current.get('name') or clean_id} status={current.get('status')}",
+        )
+    restored = client.restore_runner(clean_id, version=ver)
+    return CommandResult(
+        data={
+            "applied": True,
+            "effect_tier": "applied_to_hub",
+            "persisted_to_hub": True,
+            "runner": {k: v for k, v in restored.items() if k != "access_token"},
+        },
+        text=f"已恢复 Runner: {restored.get('name')} status={restored.get('status')} "
+             f"(version={restored.get('version')})",
+    )
+
+
+def hub_runner_delete(
+    cfg: RuntimeConfig,
+    runner_id: str,
+    *,
+    server: str | None = None,
+    token: str | None = None,
+    timeout: float = 30.0,
+    apply: bool = False,
+) -> CommandResult:
+    """Permanently remove a disabled Runner (server rejects active attempts)."""
+    clean_id = str(runner_id or "").strip()
+    if not clean_id:
+        raise UsageError("Runner ID 不能为空")
+    client, _ = _client_from_args(cfg, server=server, token=token, timeout=timeout)
+    current = client.get_runner(clean_id)
+    if not apply:
+        return CommandResult(
+            data={
+                "applied": False,
+                "effect_tier": "previewed",
+                "persisted_to_hub": False,
+                "runner_id": clean_id,
+                "current": {k: current.get(k) for k in
+                            ("id", "name", "platform", "labels", "status", "version")},
+                "requires_disabled": current.get("status") != "disabled",
+                "note": "服务端要求先停用 Runner 且无运行中任务才能永久删除",
+            },
+            text=f"预览永久删除 Runner: {current.get('name') or clean_id} status={current.get('status')}",
+        )
+    if current.get("status") != "disabled":
+        raise UsageError("请先将 Runner 状态设为 disabled（hub runner-update <id> --status disabled --apply），再永久删除")
+    client.purge_runner(clean_id)
+    return CommandResult(
+        data={
+            "applied": True,
+            "effect_tier": "applied_to_hub",
+            "persisted_to_hub": True,
+            "runner_id": clean_id,
+            "deleted": True,
+        },
+        text=f"已永久删除 Runner: {current.get('name') or clean_id} ({clean_id})",
+    )
+
+
 def hub_runner_run(
     cfg: RuntimeConfig,
     *,
@@ -896,6 +1077,7 @@ def hub_runner_run(
     heartbeat_seconds: float = 15.0,
     max_jobs: int | None = None,
     keep_workspace: bool = False,
+    default_instance: str = "main",
 ) -> CommandResult:
     """Run Option A Windows/cross-platform Hub Runner (`--once` or continuous loop)."""
     data = hr.run_loop(
@@ -907,6 +1089,7 @@ def hub_runner_run(
         heartbeat_seconds=heartbeat_seconds,
         max_jobs=max_jobs,
         keep_workspace=keep_workspace,
+        default_instance=default_instance,
     )
     if once:
         if data.get("claimed"):
@@ -1491,6 +1674,15 @@ def hub_ssh(
 
     client, _ = _client_from_args(cfg, server=server, token=token, timeout=timeout)
     target = hssh.resolve_target(client, environment, user=user, port=port)
+    relay_info: dict[str, Any] | None = None
+    if target.environment and target.use_certificate and client.token:
+        try:
+            relay_info = ssh_relay.relay_status(
+                client.server_url, client.token, str(target.environment_id or ""), timeout=5.0
+            )
+        except Exception as exc:
+            relay_info = {"available": False, "message": str(exc)}
+    use_relay = bool(relay_info and relay_info.get("available"))
 
     env_summary: dict[str, Any] | None = None
     if target.environment:
@@ -1544,6 +1736,8 @@ def hub_ssh(
             "identity_path": None,
             "certificate_issued": False,
             "certificate": None,
+            "connection_mode": "relay" if use_relay else "direct",
+            "relay": relay_info if use_relay else (relay_info or None),
             "ssh_command": list(planned_command),
             "ssh_command_text": command_text,
             "executed": False,
@@ -1556,23 +1750,48 @@ def hub_ssh(
                 cert_line = "证书: 执行时才申请短期证书（dry-run 不调用 /ssh/certificates）"
             else:
                 cert_line = "证书: 不适用（host_fallback 无环境 SSH 配置）"
+            relay_line = (
+                f"中继: Hub -> Runner {relay_info.get('runner_name') or relay_info.get('runner_id')} "
+                f"({relay_info.get('runner_id')})"
+                if use_relay else
+                (f"中继不可用: {relay_info.get('message')}" if relay_info else "中继: 未检测")
+            )
             text = "\n".join([
                 f"Hub SSH 计划 ({target.resolution}): {target.user}@{target.host}:{target.port} ttl={int(ttl)}s",
                 cert_line,
+                relay_line,
                 f"命令模板: {command_text}",
             ])
             return CommandResult(data=data, text=text)
         return CommandResult(data=data, text=command_text)
 
     temp_dir = hssh.make_temp_dir()
+    bridge = None
     try:
-        prepared = hssh.prepare_session(
-            client,
-            target,
-            temp_dir=temp_dir,
-            ttl_seconds=int(ttl),
-            identity=identity,
-        )
+        if use_relay:
+            bridge = ssh_relay.SessionBridge(
+                client.server_url, client.token or "", str(target.environment_id or ""),
+                runner_id=str(relay_info.get("runner_id") or "") or None,
+            )
+            try:
+                relay_port = bridge.start()
+            except ssh_relay.RelayUnavailable as exc:
+                raise RuntimeFailure(
+                    f"Hub SSH 中继不可用: {exc}", code="HUB_SSH_NOT_CONFIGURED", source="hub",
+                    retryable=False, details={"relay": relay_info, "message": str(exc)},
+                ) from exc
+            prepared = hssh.prepare_session(
+                client, target, temp_dir=temp_dir, ttl_seconds=int(ttl), identity=identity,
+                connect_host="127.0.0.1", connect_port=relay_port,
+            )
+        else:
+            prepared = hssh.prepare_session(
+                client,
+                target,
+                temp_dir=temp_dir,
+                ttl_seconds=int(ttl),
+                identity=identity,
+            )
         command_text = hssh.format_command(prepared.command)
         response = prepared.certificate_response
         certificate_meta: dict[str, Any] | None = None
@@ -1607,6 +1826,8 @@ def hub_ssh(
             "identity_path": str(prepared.private_key),
             "certificate_issued": response is not None,
             "certificate": certificate_meta,
+            "connection_mode": "relay" if use_relay else "direct",
+            "relay": relay_info if use_relay else (relay_info or None),
             "ssh_command": list(prepared.command),
             "ssh_command_text": command_text,
             "executed": False,
@@ -1624,9 +1845,12 @@ def hub_ssh(
         data["exit_code"] = exit_code
         return CommandResult(
             data=data,
-            text=f"SSH 会话结束: {prepared.user}@{prepared.host}:{prepared.port} (exit={exit_code})",
+            text=f"SSH 会话结束: {prepared.user}@{prepared.host}:{prepared.port} "
+                 f"{'(via Hub relay)' if use_relay else ''} (exit={exit_code})",
         )
     finally:
+        if bridge is not None:
+            bridge.close()
         hssh.cleanup_temp_dir(temp_dir)
 
 

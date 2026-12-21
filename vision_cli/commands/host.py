@@ -89,12 +89,13 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser, c
     p.add_argument("project")
     p.add_argument("--target", choices=["mvp"], default="mvp")
     p.add_argument("--no-submit", action="store_true", help="只弹出文件对话框并检查控件，不提交打开")
+    p.add_argument("--restart", action="store_true", help="正常退出空闲 GUI 宿主再冷启动目标工程，使用 Native 复验")
     p.add_argument("--backend", choices=["native", "powershell", "auto"], default="native",
                    help="窗口驱动后端：native（进程内 Win32，默认）/ powershell（交互会话计划任务）/ auto（native 失败后回退）")
     p.add_argument("--timeout", type=float, default=40.0)
     p.set_defaults(op="host.open", handler=lambda a: host_dom.host_open(
         ctx.cfg(a), a.project, target=a.target, submit=not a.no_submit,
-        timeout=a.timeout, backend=a.backend
+        timeout=a.timeout, backend=a.backend, restart=a.restart
     ))
 
     p = host_sub.add_parser("windows", parents=[common], help="枚举宿主或指定 PID 的顶层窗口（只读诊断）")

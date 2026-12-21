@@ -415,6 +415,8 @@ class VcliDaemonServer:
         self.token = token or uuid.uuid4().hex
         self.write_state_file = write_state_file
         self.collectors = CollectorManager(cfg)
+        from .edge_monitor import MonitorService
+        self.edge_monitor = MonitorService(cfg)
         self.native_sessions = NativeSessionRegistry(cfg)
         self.event_bus = EventBus()
         # Persistent job queue + durable event log (see job_store/job_manager).
@@ -433,6 +435,7 @@ class VcliDaemonServer:
         self.event_heartbeat_s = 15.0
         # Low-frequency maintenance (tests may shorten this before start()).
         self.maintenance_interval_s = 30.0
+        self.retention_interval_s: float | None = None
         # ``None`` means "reuse event_bus.ttl_s"; tests may set an explicit value.
         self.progress_ttl_s: float | None = None
         self.started_monotonic = time.monotonic()
@@ -884,6 +887,9 @@ class VcliDaemonServer:
                 if path == "/v1/collect/status":
                     self._send_json(200, {"ok": True, "jobs": daemon.collectors.list_jobs()})
                     return
+                if path == "/v1/edge-monitor":
+                    self._send_json(200, daemon.edge_monitor.status())
+                    return
                 if path == "/v1/native/status":
                     self._send_json(200, {"ok": True, "sessions": daemon.native_sessions.status()})
                     return
@@ -903,6 +909,10 @@ class VcliDaemonServer:
                         return
                     payload = self._read_json()
                     post_path = urlsplit(self.path).path
+                    if post_path in ("/v1/edge-monitor/start", "/v1/edge-monitor/stop"):
+                        result = daemon.edge_monitor.control(post_path.rsplit("/", 1)[1], payload["project"])
+                        self._send_json(200, result)
+                        return
                     if post_path == "/v1/jobs":
                         argv = payload.get("argv")
                         if (
@@ -1229,10 +1239,20 @@ class VcliDaemonServer:
             )
         except Exception:  # pragma: no cover - retention is best effort
             jobs_removed = 0
+        try:
+            from . import retention as retention_mod
+            retention_result = retention_mod.maybe_run_retention(
+                self.cfg,
+                interval_s=self.retention_interval_s,
+                now_wall=file_now,
+            )
+        except Exception:  # pragma: no cover - retention is best effort
+            retention_result = {"skipped": True, "error": "retention_failed"}
         return {
             "events_removed": events_removed,
             "progress_removed": progress_removed,
             "jobs_removed": jobs_removed,
+            "retention": retention_result,
         }
 
     def _maintenance_loop(self) -> None:
@@ -1331,6 +1351,11 @@ class VcliDaemonServer:
                 "via_daemon": True,
             }
 
+        # RPC handlers rebuild RuntimeConfig from argparse. An elevated daemon
+        # need not share its launcher's environment or its default directories.
+        for field in ("bin_dir", "project_dir", "state_dir"):
+            if not getattr(args, field, None):
+                setattr(args, field, str(getattr(self.cfg, field)))
         op = getattr(args, "op", "cli")
         if op in ("daemon.run", "daemon.start", "daemon.stop"):
             env = {
@@ -1574,6 +1599,7 @@ class VcliDaemonServer:
             self.restored_jobs = self.collectors.restore_jobs()
         except Exception:
             self.restored_jobs = []
+        self.edge_monitor.restore()
         try:
             self.job_recovery = self.jobs.recover()
         except Exception as exc:  # pragma: no cover - recovery is best effort
@@ -1613,6 +1639,7 @@ class VcliDaemonServer:
                     # Wait is already released by _stop_event; bound the join so
                     # a mid-sweep filesystem call can never block shutdown.
                     maintenance.join(timeout=1.0)
+                self.edge_monitor.shutdown()
                 try:
                     self.collectors.stop_job(None, timeout=2.0)
                 except Exception:
@@ -1735,7 +1762,7 @@ def start_daemon_background(
             bool(j.get("thread_alive")) or j.get("state") == "running"
             for j in (status.get("collectors") or [])
         )
-        if active_collectors:
+        if active_collectors or (cfg.state_dir / "edge_monitor" / "active.json").exists():
             return {
                 "already_running": True,
                 "pid": meta["pid"],

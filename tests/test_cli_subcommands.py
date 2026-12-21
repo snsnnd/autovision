@@ -111,8 +111,11 @@ class AllCliSubcommandsTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(data["data"]["value"], str(img_dir))
 
+            before = (proj_dir / "demo.xml").read_bytes()
             rc, data = _run_cli("comp", "link", "demo", f"{det}.用户注释", f"{cam}.用户注释", "--apply", **kw)
-            self.assertEqual(rc, 0, data)
+            self.assertEqual(rc, 4, data)
+            self.assertIn("LinkAttr", data["error"])
+            self.assertEqual((proj_dir / "demo.xml").read_bytes(), before)
             rc, data = _run_cli("comp", "link", "demo", f"{det}.用户注释", "--clear", "--apply", **kw)
             self.assertEqual(rc, 0, data)
 

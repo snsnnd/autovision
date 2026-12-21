@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import queue
 import subprocess
 import threading
@@ -175,6 +176,7 @@ class NativeSession:
         self._state = "new"
         self._worker: Any = None
         self._io_thread: threading.Thread | None = None
+        self._io_tasks: queue.SimpleQueue | None = None
         self._stderr: Any = None
         self._stderr_path: Path | None = None
         self._next_id = 0
@@ -273,6 +275,12 @@ class NativeSession:
         bridge = native_client.find_native_bridge(self.cfg)
         if bridge is None and not self._injected_factory:
             raise self._error("BRIDGE_NOT_FOUND", "Native bridge executable was not found", "session-open")
+        if bridge is not None and not self._injected_factory:
+            compatibility = native_client.native_bridge_compatibility(self.cfg, bridge)
+            if compatibility.get("compatible") is False:
+                details = {**compatibility, "reason": "bridge_incompatible"}
+                raise self._error("BRIDGE_START_FAILED", "原生桥接器与当前 MVP 内核版本不兼容",
+                                  "session-open", **details)
         if not self._serve_supported and not self._injected_factory:
             raise self._error("BRIDGE_SERVE_UNSUPPORTED",
                               "The bundled C++ bridge has no serve protocol. Supply a compatible worker "
@@ -304,9 +312,13 @@ class NativeSession:
             directory.mkdir(parents=True, exist_ok=False)
             self._stderr_path = directory / "stderr.log"
             self._stderr = self._stderr_path.open("wb")
+            popen_kwargs: dict[str, Any] = {}
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             self._worker = self._factory(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=self._stderr, cwd=self._cwd or str(directory),
-                                         env=native_client._bridge_env(self.cfg), shell=False)
+                                         env=native_client._bridge_env(self.cfg), shell=False,
+                                         **popen_kwargs)
             if self._worker.stdin is None or self._worker.stdout is None:
                 raise OSError("worker_factory must provide binary stdin/stdout pipes")
         except (OSError, ValueError) as exc:
@@ -388,9 +400,21 @@ class NativeSession:
             except (OSError, ValueError, TypeError) as exc:
                 result_queue.put(("io_error", str(exc)))
 
-        self._io_thread = threading.Thread(target=exchange, name=f"native-io-{self._directory_id}", daemon=True)
-        self._io_thread.start()
+        # One pipe worker per session. The session lock keeps one request in
+        # flight, and every exchange owns its reply queue even on timeout.
+        if self._io_tasks is None:
+            tasks = queue.SimpleQueue()
+
+            def serve_io() -> None:
+                while (task := tasks.get()) is not None:
+                    task()
+                    del task
+
+            self._io_thread = threading.Thread(target=serve_io, name=f"native-io-{self._directory_id}", daemon=True)
+            self._io_thread.start()
+            self._io_tasks = tasks
         try:
+            self._io_tasks.put(exchange)
             kind, raw = result_queue.get(timeout=max(0.0, limit - time.monotonic()))
         except queue.Empty:
             self._break("BRIDGE_TIMEOUT", "Native worker response deadline expired", op, request_id,
@@ -517,11 +541,14 @@ class NativeSession:
         worker, thread = self._worker, self._io_thread
         self._worker = None
         self._io_thread = None
+        if self._io_tasks is not None:
+            self._io_tasks.put(None)
+            self._io_tasks = None
         end = time.monotonic() + self.close_timeout
         if worker is not None:
             try:
                 # Never close a buffered stdin while an IO thread owns its lock.
-                if abort or (thread is not None and thread.is_alive()):
+                if abort:
                     if worker.poll() is None:
                         worker.terminate()
                 elif worker.stdin is not None:

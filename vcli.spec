@@ -44,6 +44,8 @@ a = Analysis(
     excludes=["tkinter", "matplotlib", "numpy", "scipy", "PyQt5", "PyQt6", "PySide6"],
     noarchive=False,
 )
+# The bridge must resolve the SDK from the selected MVP runtime, not _internal.
+a.binaries = [entry for entry in a.binaries if Path(entry[0]).name.lower() != "mvp_baselib.dll"]
 pyz = PYZ(a.pure)
 
 if BUILD_MODE == "onefile":

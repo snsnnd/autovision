@@ -564,6 +564,7 @@ def build_ssh_command(
     port: int,
     user: str,
     host: str,
+    known_hosts: Path | None = None,
 ) -> list[str]:
     clean_user = str(user or "").strip()
     clean_host = str(host or "").strip()
@@ -574,6 +575,12 @@ def build_ssh_command(
     argv = ["ssh", "-i", str(private_key)]
     if certificate is not None:
         argv.extend(["-o", f"CertificateFile={certificate}"])
+    # Relay sessions bind to an ephemeral 127.0.0.1 port with a fresh host
+    # key entry; use an isolated temp known_hosts instead of prompting or
+    # polluting the user's ~/.ssh/known_hosts.
+    argv.extend(["-o", "StrictHostKeyChecking=accept-new"])
+    if known_hosts is not None:
+        argv.extend(["-o", f"UserKnownHostsFile={known_hosts}"])
     argv.extend([
         "-o",
         "IdentitiesOnly=yes",
@@ -603,6 +610,10 @@ def plan_ssh_command(
         argv.extend(["-o", "CertificateFile=<temp_cert>"])
     argv.extend([
         "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "UserKnownHostsFile=<temp_known_hosts>",
+        "-o",
         "IdentitiesOnly=yes",
         "-p",
         str(int(port)),
@@ -618,6 +629,8 @@ def prepare_session(
     temp_dir: Path,
     ttl_seconds: int,
     identity: str | None = None,
+    connect_host: str | None = None,
+    connect_port: int | None = None,
 ) -> PreparedSession:
     private_key, public_key, identity_source = prepare_identity(temp_dir, identity)
     if not target.use_certificate:
@@ -629,6 +642,7 @@ def prepare_session(
             port=target.port,
             user=target.user,
             host=target.host,
+            known_hosts=temp_dir / "known_hosts",
         )
         return PreparedSession(
             temp_dir=temp_dir,
@@ -650,9 +664,9 @@ def prepare_session(
         ttl_seconds=int(ttl_seconds),
     )
     certificate = write_certificate(temp_dir, str(response["certificate"]))
-    host = _first_str(response, "host") or target.host
+    host = connect_host or _first_str(response, "host") or target.host
     configured_port = _configured_port(response)
-    port = configured_port or target.port
+    port = int(connect_port) if connect_port is not None else (configured_port or target.port)
     user = _first_str(response, "username", "user") or target.user
     command = build_ssh_command(
         private_key,
@@ -660,6 +674,7 @@ def prepare_session(
         port=port,
         user=user,
         host=host,
+        known_hosts=temp_dir / "known_hosts",
     )
     return PreparedSession(
         temp_dir=temp_dir,

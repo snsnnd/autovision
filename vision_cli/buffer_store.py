@@ -739,13 +739,16 @@ class ConnectOnlyCollector:
             if norm not in self._shm_readers:
                 self._shm_readers[norm] = (cam_id, st_attr, ShmRingReader(norm))
 
-    def close(self) -> None:
+    def _close_native_session(self) -> None:
         if self._native_session is not None:
             try:
                 self._native_session.close()
             except Exception:
                 pass
             self._native_session = None
+
+    def close(self) -> None:
+        self._close_native_session()
         for _norm, (_cam_id, _st_attr, reader) in self._shm_readers.items():
             try:
                 reader.close()
@@ -824,13 +827,14 @@ class ConnectOnlyCollector:
                     serve_supported=True,
                     timeout=5.0,
                 )
+                self._native_session.open()
             resp = self._native_session.request("events.poll", max_events=64, timeout=1.5)
             data = resp.get("data") if isinstance(resp.get("data"), dict) else resp
             events = list((data or {}).get("events") or [])
             self._native_events_seen += len(events)
             return events
         except Exception:
-            self.close()
+            self._close_native_session()
             return []
 
     def _check_host(self) -> dict[str, Any]:
@@ -853,7 +857,7 @@ class ConnectOnlyCollector:
                 "expected_project": self.spec.project,
                 "work_state": work_state,
             }
-        if self.spec.require_running and str(work_state or "").strip() != "正在运行":
+        if self.spec.require_running and not hc.work_state_is_running(work_state):
             return {
                 "connected": False,
                 "reason": "host_not_running",

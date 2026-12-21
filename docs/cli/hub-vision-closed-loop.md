@@ -21,7 +21,7 @@
                                       └─ health_check
 ```
 
-Hub 负责固定 commit、Job/lease/fencing、Release、Environment、Deployment 和日志/制品；Runner 负责在目标机器执行 argv 步骤；`vcli` 负责工程校验、宿主生命周期、运行态读写与诊断。
+Hub 负责固定 commit、Job/lease/fencing、Release、Environment、Deployment 和日志/制品；Runner 以**整台工控机**为单位注册、上报和领取任务，在本机实例注册表中选择目标任务实例后执行 argv 步骤；`vcli` 负责工程校验、宿主生命周期、运行态读写与诊断。无实例选择时默认主实例 `main`；任务/pipeline 可用 `instance_id`/`target_instance`/`instance` 指定实例，步骤环境变量和 `${INSTANCE_*}` 占位符由 Runner 按所选实例注入。
 
 ## 2. 工程快照与环境快照的边界
 

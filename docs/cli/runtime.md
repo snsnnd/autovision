@@ -1,6 +1,14 @@
 # CLI 在线运行时：`attr` 与 `snap`
 
+`attr sample` 汇总与调参评分识别带单个末尾分号的标量（如 `40.9;`），保留逐帧原文，不将 `1;2;` 解释成标量。整组件检查点跳过元数据标明的输出和只读属性。Native `snap --png` 直接使用已编码 PNG，帧一致性检查仍生效。
+
+执行 Native 桥接前会检查 `mvp_bridge.exe` 对 `MVP_BaseLib.dll` 的导入是否都存在于 Windows 实际会加载的 DLL 导出表中（Windows 加载顺序优先于 `PATH`）。确认不兼容时直接返回 `BRIDGE_START_FAILED` 且 `reason=bridge_incompatible`，不启动进程，避免系统加载器入口点错误；Edge 自动模式不尝试不兼容的 Native，WebApi 正常时保持 WebApi 且不报错。
+
+`vcli-mvp-bridge-2.0.1` 的 `probe` 和 `session-open` 声明协议版本 2 及能力。`catalog <组件>` 只读属性元数据，`links <组件>` 只返回标有链接的属性及目标，`attrs <组件>` 仍返回实时值。`links` 超时诊断区分属性目录 `attribute_catalog` 与链接目标 `link_target`。CLI 严格写入预检在本版 bridge 声明支持时走 `catalog`，旧版仍走 `attrs`；写入后独立读回。单次 `set` 和常驻 `set` 在发出首项写入前检查整批键值能否编码为 GBK；不可编码时报 `GBK_ENCODING_ERROR`。
+
 ## 1. `attr list/info/get/sample`
+
+若 bridge 明确声明 `attrs=false`，读取完整属性时返回 `BRIDGE_CAPABILITY_UNAVAILABLE`；元数据目录不替代实时值。
 
 ```powershell
 python -m vision_cli attr list --json

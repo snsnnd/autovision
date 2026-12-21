@@ -9,8 +9,11 @@ import os
 import re
 import shutil
 import stat as stat_module
+import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -1086,9 +1089,22 @@ def publish_deps_to_hub(
 
 RUNTIME_MANIFEST_PATH = "runtime.manifest.json"
 RUNTIME_SCHEMA_VERSION = 2
+RUNTIME_PACK_SCHEMA_VERSION = 3
 # Hub attachments are capped at 100 MiB. Larger runtime files are split into
 # <=64 MiB parts so each attachment stays comfortably below that ceiling.
 RUNTIME_CHUNK_BYTES = 64 * 1024 * 1024
+# Small runtime files are packed into contiguous blobs of roughly 24 MiB. This
+# turns hundreds/thousands of per-file attachment requests into a few dozen
+# requests while keeping each pack comfortably below the attachment ceiling.
+RUNTIME_PACK_TARGET_BYTES = 24 * 1024 * 1024
+RUNTIME_PACK_MAX_ENTRY_BYTES = 16 * 1024 * 1024
+RUNTIME_PACK_MAX_FILES = 512
+# Avoid changing legacy single/small-file manifests until there are enough
+# files (or bytes) to make packing worthwhile.
+RUNTIME_PACK_MIN_FILES = 8
+RUNTIME_TRANSFER_WORKERS = 6
+RUNTIME_PROGRESS_MIN_BYTES = 4 * 1024 * 1024
+RUNTIME_PROGRESS_INTERVAL_SECONDS = 1.0
 
 # Runtime asset extensions. These are only accepted inside the selected
 # profile paths (minimal) or outside excluded directories (full).
@@ -1416,7 +1432,10 @@ def _canonical_runtime_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
         "sha256": str(entry["sha256"]).lower(),
     }
     chunks = entry.get("chunks")
-    if isinstance(chunks, list) and chunks:
+    if entry.get("pack_id") is not None and entry.get("pack_offset") is not None:
+        out["pack_id"] = str(entry["pack_id"])
+        out["pack_offset"] = int(entry["pack_offset"])
+    elif isinstance(chunks, list) and chunks:
         out["chunks"] = [
             {
                 "index": int(chunk["index"]),
@@ -1430,6 +1449,24 @@ def _canonical_runtime_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
     else:
         out["attachment_id"] = str(entry["attachment_id"])
     return out
+
+
+def _canonical_runtime_packs(packs: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(packs, Mapping):
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for pack_id in sorted(str(key) for key in packs):
+        meta = packs.get(pack_id)
+        if not isinstance(meta, Mapping) or not meta.get("attachment_id"):
+            continue
+        entry: dict[str, Any] = {
+            "attachment_id": str(meta["attachment_id"]),
+            "size": int(meta.get("size") or 0),
+        }
+        if meta.get("sha256"):
+            entry["sha256"] = str(meta["sha256"]).lower()
+        result[pack_id] = entry
+    return result
 
 
 def _canonical_runtime_manifest(manifest: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -1449,13 +1486,17 @@ def _canonical_runtime_manifest(manifest: Mapping[str, Any] | None) -> dict[str,
         canonical_files = [_canonical_runtime_entry(item) for item in files if isinstance(item, Mapping)]
     except (KeyError, TypeError, ValueError):
         return None
-    return {
+    out = {
         "schema_version": manifest.get("schema_version"),
         "kind": manifest.get("kind"),
         "profile": manifest.get("profile"),
         "delivery_id": manifest.get("delivery_id"),
         "files": canonical_files,
     }
+    canonical_packs = _canonical_runtime_packs(manifest.get("packs"))
+    if canonical_packs:
+        out["packs"] = canonical_packs
+    return out
 
 
 def _write_chunk_file(src: Path, offset: int, size: int, dest: Path) -> str:
@@ -1486,6 +1527,7 @@ def _upload_chunked_attachment(
     chunk_size: int,
 ) -> list[dict[str, Any]]:
     chunks: list[dict[str, Any]] = []
+    total_chunks = max(1, (size + chunk_size - 1) // chunk_size)
     with tempfile.TemporaryDirectory(prefix="vcli-runtime-chunk-") as tmp_dir:
         tmp_root = Path(tmp_dir)
         index = 0
@@ -1494,9 +1536,18 @@ def _upload_chunked_attachment(
             part_size = min(chunk_size, size - offset)
             part_path = tmp_root / f"part{index:03d}"
             part_sha = _write_chunk_file(src, offset, part_size, part_path)
-            att = client.upload_attachment(
-                repo_id, part_path, display_name=f"runtime/{rel_path}.part{index:03d}"
+            progress = _RuntimeProgress(
+                f"runtime upload {rel_path} chunk {index + 1}/{total_chunks}",
+                part_size,
             )
+            att = _upload_attachment(
+                client, repo_id, part_path,
+                display_name=f"runtime/{rel_path}.part{index:03d}",
+                progress=progress.advance,
+            )
+            if not getattr(client, "_supports_streaming_transfer", False):
+                progress.advance(part_size)
+            progress.finish()
             chunks.append({
                 "index": index,
                 "offset": offset,
@@ -1525,7 +1576,9 @@ def _plan_runtime_entries(
     root: Path,
     selection: Mapping[str, Any],
     existing: Mapping[str, Mapping[str, Any]],
+    existing_packs: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    pack_map = existing_packs if isinstance(existing_packs, Mapping) else {}
     entries: list[dict[str, Any]] = []
     for item in selection["files"]:
         rel = str(item["path"])
@@ -1541,9 +1594,19 @@ def _plan_runtime_entries(
             and prev_size is not None
             and int(prev_size) == size
         )
+        pack_id = str(prev.get("pack_id")) if prev and prev.get("pack_id") else ""
+        pack_meta = pack_map.get(pack_id) if pack_id else None
         if chunk_size is not None:
             reusable = bool(prev_matches and isinstance(prev.get("chunks"), list) and prev.get("chunks"))
             pending = "upload_chunked" if prev is None else "reupload_chunked"
+        elif pack_id:
+            reusable = bool(
+                prev_matches
+                and prev.get("pack_offset") is not None
+                and isinstance(pack_meta, Mapping)
+                and pack_meta.get("attachment_id")
+            )
+            pending = "upload" if prev is None else "reupload"
         else:
             reusable = bool(prev_matches and prev.get("attachment_id"))
             pending = "upload" if prev is None else "reupload"
@@ -1568,7 +1631,10 @@ def _reused_runtime_entry(item: Mapping[str, Any]) -> dict[str, Any]:
         "sha256": str(item["sha256"]).lower(),
     }
     chunks = prev.get("chunks")
-    if isinstance(chunks, list) and chunks:
+    if prev.get("pack_id") is not None and prev.get("pack_offset") is not None:
+        entry["pack_id"] = str(prev["pack_id"])
+        entry["pack_offset"] = int(prev["pack_offset"])
+    elif isinstance(chunks, list) and chunks:
         entry["chunks"] = chunks
     else:
         entry["attachment_id"] = str(prev["attachment_id"])
@@ -1593,11 +1659,220 @@ def _runtime_file_action(
         resolved = item["previous"]
     if isinstance(resolved, Mapping):
         chunks = resolved.get("chunks")
-        if isinstance(chunks, list) and chunks:
+        if resolved.get("pack_id") is not None and resolved.get("pack_offset") is not None:
+            action["pack_id"] = str(resolved["pack_id"])
+            action["pack_offset"] = int(resolved["pack_offset"])
+        elif isinstance(chunks, list) and chunks:
             action["chunks"] = chunks
         elif resolved.get("attachment_id"):
             action["attachment_id"] = str(resolved["attachment_id"])
     return action
+
+
+class _RuntimeProgress:
+    """Thread-safe, throttled stderr progress reporter for runtime transfers."""
+
+    def __init__(self, label: str, total_bytes: int, *, enabled: bool | None = None) -> None:
+        self.label = label
+        self.total = max(0, int(total_bytes))
+        self.done = 0
+        self._lock = threading.Lock()
+        self._stream = sys.stderr
+        self._last_emit = 0.0
+        self._last_bucket = -1
+        self._silent: set[str] = set()
+        if enabled is None:
+            enabled = self.total >= RUNTIME_PROGRESS_MIN_BYTES
+        self.enabled = bool(enabled and self._stream is not None and self.total > 0)
+
+    @staticmethod
+    def _mib(value: int) -> str:
+        return f"{value / (1024 * 1024):.1f}"
+
+    def advance(self, count: int, *, label: str | None = None, emit: bool = True) -> None:
+        if count <= 0:
+            return
+        with self._lock:
+            self.done += int(count)
+            if label:
+                self.label = label
+            if not self.enabled:
+                return
+            now = time.monotonic()
+            bucket = min(20, (self.done * 20) // max(1, self.total))
+            if emit and (bucket != self._last_bucket or now - self._last_emit >= RUNTIME_PROGRESS_INTERVAL_SECONDS):
+                self._emit_locked(now, bucket)
+
+    def _emit_locked(self, now: float, bucket: int) -> None:
+        pct = min(100.0, (100.0 * self.done) / max(1, self.total))
+        line = (
+            f"hub-runtime {self.label}: {self._mib(self.done)}/{self._mib(self.total)} MiB "
+            f"({pct:.0f}%)\n"
+        )
+        try:
+            self._stream.write(line)
+            self._stream.flush()
+        except (OSError, ValueError):
+            pass
+        self._last_emit = now
+        self._last_bucket = bucket
+
+    def finish(self) -> None:
+        if not self.enabled:
+            return
+        with self._lock:
+            if self._last_bucket != 20:
+                self._emit_locked(time.monotonic(), 20)
+
+
+def _clamp_workers(workers: int | None) -> int:
+    if workers is None:
+        return max(1, min(16, int(RUNTIME_TRANSFER_WORKERS)))
+    try:
+        value = int(workers)
+    except (TypeError, ValueError):
+        value = int(RUNTIME_TRANSFER_WORKERS)
+    return max(1, min(16, value))
+
+
+def _upload_attachment(
+    client: HubClient,
+    repo_id: str,
+    path: Path,
+    *,
+    display_name: str,
+    progress: Any = None,
+) -> dict[str, Any]:
+    if progress is not None and getattr(client, "_supports_streaming_transfer", False):
+        return client.upload_attachment(
+            repo_id, path, display_name=display_name, progress=progress
+        )
+    return client.upload_attachment(repo_id, path, display_name=display_name)
+
+
+def _download_attachment_to_path(
+    client: HubClient,
+    attachment_id: str,
+    dest: Path,
+    *,
+    expected_sha256: str | None = None,
+    progress: Any = None,
+) -> int:
+    if getattr(client, "_supports_streaming_transfer", False) and hasattr(
+        client, "download_attachment_to_file"
+    ):
+        client.download_attachment_to_file(
+            attachment_id, dest, expected_sha256=expected_sha256, progress=progress
+        )
+        return int(dest.stat().st_size)
+    raw = client.download_attachment_bytes(
+        attachment_id, expected_sha256=expected_sha256
+    )
+    atomic_write_bytes(dest, raw)
+    if progress is not None and raw:
+        progress(len(raw))
+    return len(raw)
+
+
+def _plan_runtime_pack_groups(
+    entries: Sequence[Mapping[str, Any]],
+) -> list[list[Mapping[str, Any]]]:
+    """Group changed small files into deterministic <=target byte pack groups."""
+    packable = [
+        entry for entry in entries
+        if entry.get("chunk_size") is None
+        and int(entry.get("size") or 0) <= RUNTIME_PACK_MAX_ENTRY_BYTES
+    ]
+    packable_bytes = sum(int(entry["size"]) for entry in packable)
+    should_pack = (
+        len(packable) >= RUNTIME_PACK_MIN_FILES
+        or (len(packable) >= 2 and packable_bytes >= RUNTIME_PACK_TARGET_BYTES)
+    )
+    if not should_pack:
+        return []
+    groups: list[list[Mapping[str, Any]]] = []
+    current: list[Mapping[str, Any]] = []
+    current_bytes = 0
+    for entry in packable:
+        size = int(entry["size"])
+        if current and (
+            len(current) >= RUNTIME_PACK_MAX_FILES
+            or current_bytes + size > RUNTIME_PACK_TARGET_BYTES
+        ):
+            groups.append(current)
+            current = []
+            current_bytes = 0
+        current.append(entry)
+        current_bytes += size
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _upload_runtime_pack(
+    client: HubClient,
+    repo_id: str,
+    pack_id: str,
+    entries: Sequence[Mapping[str, Any]],
+    *,
+    total_packs: int,
+    pack_index: int,
+) -> dict[str, Any]:
+    offsets: list[int] = []
+    offset = 0
+    for entry in entries:
+        offsets.append(offset)
+        offset += int(entry["size"])
+    pack_size = offset
+    progress = _RuntimeProgress(
+        f"runtime upload pack {pack_id} ({pack_index}/{total_packs})", pack_size
+    )
+    with tempfile.TemporaryDirectory(prefix="vcli-runtime-pack-") as tmp_dir:
+        pack_path = Path(tmp_dir) / f"{pack_id}.pack"
+        digest = hashlib.sha256()
+        with pack_path.open("wb") as out:
+            for entry in entries:
+                remaining = int(entry["size"])
+                with Path(entry["source"]).open("rb") as src:
+                    while remaining > 0:
+                        block = src.read(min(1024 * 1024, remaining))
+                        if not block:
+                            raise ValidationError(
+                                f"运行时文件读取提前结束: {entry['path']}",
+                                code="HUB_RUNTIME_CHUNK_SOURCE_TRUNCATED",
+                            )
+                        out.write(block)
+                        digest.update(block)
+                        remaining -= len(block)
+        pack_digest = digest.hexdigest()
+        att = _upload_attachment(
+            client, repo_id, pack_path,
+            display_name=f"runtime/packs/{pack_id}.pack",
+            progress=progress.advance,
+        )
+        if not getattr(client, "_supports_streaming_transfer", False):
+            progress.advance(pack_size)
+        progress.finish()
+    manifest_entries: list[dict[str, Any]] = []
+    for entry, pack_offset in zip(entries, offsets):
+        manifest_entries.append({
+            "path": str(entry["path"]),
+            "size": int(entry["size"]),
+            "sha256": str(entry["sha256"]).lower(),
+            "pack_id": pack_id,
+            "pack_offset": int(pack_offset),
+        })
+    return {
+        "pack_id": pack_id,
+        "meta": {
+            "attachment_id": str(att["id"]),
+            "size": pack_size,
+            "sha256": pack_digest,
+        },
+        "entries": manifest_entries,
+        "size": pack_size,
+        "entry_count": len(manifest_entries),
+    }
 
 
 def publish_runtime_to_hub(
@@ -1610,13 +1885,17 @@ def publish_runtime_to_hub(
     message: str | None = None,
     profile: str = "minimal",
     apply: bool = False,
+    workers: int | None = None,
+    repack: bool = False,
 ) -> dict[str, Any]:
-    """Publish a path-aware runtime profile as attachments plus a v2 hash manifest.
+    """Publish a path-aware runtime profile as attachments plus a hash manifest.
 
     ``minimal`` (default) uploads only the essential MVP runtime; ``full`` keeps
     a broad extension scan but still excludes project/log/crash/backup/dev data.
-    Unchanged files are skipped, oversized files are chunked, and a fully
-    unchanged package is an idempotent no-op.
+    Unchanged files are skipped, oversized files are chunked, many small files
+    are packed into 16-32 MiB blobs, and a fully unchanged package is an
+    idempotent no-op. Set ``repack=True`` to force small files into fresh packs
+    (for migrating an older un-packed manifest).
     """
     root = Path(source_root).resolve()
     if not root.is_dir():
@@ -1632,14 +1911,29 @@ def publish_runtime_to_hub(
     target_branch = branch if branch and branch.startswith("refs/heads/") else f"refs/heads/{branch or default_branch}"
     head_oid = _resolve_branch_head(client, repo_id, target_branch)
     existing, existing_manifest = _load_existing_runtime_manifest(client, repo_id, head_oid)
+    existing_packs_raw = existing_manifest.get("packs") if isinstance(existing_manifest, Mapping) else None
+    existing_packs = _canonical_runtime_packs(existing_packs_raw)
 
-    entries = _plan_runtime_entries(root, selection, existing)
+    entries = _plan_runtime_entries(root, selection, existing, existing_packs)
+    if repack:
+        for entry in entries:
+            if (
+                entry.get("chunk_size") is None
+                and int(entry.get("size") or 0) <= RUNTIME_PACK_MAX_ENTRY_BYTES
+            ):
+                entry["reusable"] = False
+                entry["action"] = "upload" if entry.get("previous") is None else "reupload"
     delivery_id = _runtime_delivery_id(entries)
     selected_bytes = sum(int(e["size"]) for e in entries)
     reusable = [e for e in entries if e["reusable"]]
     changed_entries = [e for e in entries if not e["reusable"]]
     chunked_files = sum(1 for e in entries if e["chunk_size"] is not None)
     removed_paths = sorted(p for p in existing if p not in {e["path"] for e in entries})
+    worker_count = _clamp_workers(workers)
+    planned_pack_groups = _plan_runtime_pack_groups(changed_entries)
+    planned_pack_paths = {
+        str(entry["path"]) for group in planned_pack_groups for entry in group
+    }
 
     profile_summary = {
         "profile": profile,
@@ -1662,8 +1956,13 @@ def publish_runtime_to_hub(
         "uploaded_files": 0,
         "uploaded_bytes": 0,
         "uploaded_chunks": 0,
+        "uploaded_packs": 0,
+        "packed_files": 0,
+        "transfer_requests": 0,
         "chunked_files": chunked_files,
         "chunk_size_bytes": RUNTIME_CHUNK_BYTES,
+        "pack_target_bytes": RUNTIME_PACK_TARGET_BYTES,
+        "transfer_workers": worker_count,
         "removed_files": len(removed_paths),
         "removed_paths": removed_paths,
     }
@@ -1675,17 +1974,31 @@ def publish_runtime_to_hub(
     ]
 
     if not apply:
-        new_canonical = {
-            "schema_version": RUNTIME_SCHEMA_VERSION,
+        reused_files: list[dict[str, Any]] = []
+        reused_packs: dict[str, dict[str, Any]] = {}
+        for item in entries:
+            if not item["reusable"]:
+                continue
+            reused = _reused_runtime_entry(item)
+            reused_files.append(_canonical_runtime_entry(reused))
+            if reused.get("pack_id"):
+                meta = existing_packs.get(str(reused["pack_id"]))
+                if meta:
+                    reused_packs[str(reused["pack_id"])] = meta
+        preview_schema = (
+            RUNTIME_PACK_SCHEMA_VERSION
+            if (planned_pack_groups or reused_packs)
+            else RUNTIME_SCHEMA_VERSION
+        )
+        new_canonical: dict[str, Any] = {
+            "schema_version": preview_schema,
             "kind": "vision-runtime",
             "profile": profile,
             "delivery_id": delivery_id,
-            "files": [
-                _canonical_runtime_entry(_reused_runtime_entry(e))
-                for e in entries
-                if e["reusable"]
-            ],
+            "files": reused_files,
         }
+        if reused_packs:
+            new_canonical["packs"] = reused_packs
         old_canonical = _canonical_runtime_manifest(existing_manifest)
         changed = bool(changed_entries) or old_canonical != new_canonical
         return {
@@ -1693,7 +2006,7 @@ def publish_runtime_to_hub(
             "effect_tier": "previewed",
             "persisted_to_hub": False,
             "changed": changed,
-            "schema_version": RUNTIME_SCHEMA_VERSION,
+            "schema_version": preview_schema,
             "profile": profile,
             "delivery_id": delivery_id,
             "repository": {"id": repo_id, "slug": repo_obj.get("slug")},
@@ -1705,14 +2018,58 @@ def publish_runtime_to_hub(
             "acceptance_next_steps": acceptance,
         }
 
-    manifest_files: list[dict[str, Any]] = []
-    uploaded_files = uploaded_bytes = uploaded_chunks = 0
-    for item in entries:
-        if item["reusable"]:
-            manifest_files.append(_reused_runtime_entry(item))
-            continue
+    used_pack_ids = set(existing_packs)
+    new_pack_ids: set[str] = set()
+
+    def _make_pack_id(group: Sequence[Mapping[str, Any]]) -> str:
+        digest = hashlib.sha256()
+        for entry in group:
+            digest.update(
+                f"{entry['path']}\x00{str(entry['sha256']).lower()}\n".encode("utf-8")
+            )
+        base = f"pack-{digest.hexdigest()[:16]}"
+        candidate = base
+        suffix = 2
+        while candidate in used_pack_ids or candidate in new_pack_ids:
+            candidate = f"{base}-{suffix}"
+            suffix += 1
+        used_pack_ids.add(candidate)
+        new_pack_ids.add(candidate)
+        return candidate
+
+    pack_jobs: list[tuple[str, list[Mapping[str, Any]], int, int]] = []
+    pack_by_path: dict[str, str] = {}
+    total_packs = len(planned_pack_groups)
+    for index, group in enumerate(planned_pack_groups, start=1):
+        pack_id = _make_pack_id(group)
+        pack_jobs.append((pack_id, list(group), index, total_packs))
+        for entry in group:
+            pack_by_path[str(entry["path"])] = pack_id
+
+    jobs: list[tuple[str, Any]] = []
+    for pack_id, group, index, count in pack_jobs:
+        jobs.append(("pack", (pack_id, group, index, count)))
+    for item in changed_entries:
         rel = str(item["path"])
+        if rel in pack_by_path:
+            continue
         if item["chunk_size"] is not None:
+            jobs.append(("chunked", item))
+        else:
+            jobs.append(("direct", item))
+
+    def _run_job(job: tuple[str, Any]) -> tuple[str, dict[str, Any]]:
+        kind, payload = job
+        if kind == "pack":
+            pack_id, group, index, count = payload
+            result = _upload_runtime_pack(
+                client, repo_id, pack_id, group,
+                total_packs=count, pack_index=index,
+            )
+            return kind, result
+        item = payload
+        rel = str(item["path"])
+        if kind == "chunked":
             chunks = _upload_chunked_attachment(
                 client,
                 repo_id,
@@ -1721,42 +2078,123 @@ def publish_runtime_to_hub(
                 size=int(item["size"]),
                 chunk_size=int(item["chunk_size"]),
             )
-            uploaded_chunks += len(chunks)
-            manifest_files.append({
+            return kind, {
+                "item": item,
+                "entry": {
+                    "path": rel,
+                    "size": int(item["size"]),
+                    "sha256": item["sha256"],
+                    "chunks": chunks,
+                },
+                "chunks": len(chunks),
+            }
+        size = int(item["size"])
+        progress = _RuntimeProgress(f"runtime upload {rel}", size)
+        att = _upload_attachment(
+            client, repo_id, item["source"],
+            display_name=f"runtime/{rel}",
+            progress=progress.advance,
+        )
+        if not getattr(client, "_supports_streaming_transfer", False):
+            progress.advance(size)
+        progress.finish()
+        return kind, {
+            "item": item,
+            "entry": {
                 "path": rel,
-                "size": int(item["size"]),
-                "sha256": item["sha256"],
-                "chunks": chunks,
-            })
-        else:
-            att = client.upload_attachment(repo_id, item["source"], display_name=f"runtime/{rel}")
-            manifest_files.append({
-                "path": rel,
-                "size": int(item["size"]),
+                "size": size,
                 "sha256": item["sha256"],
                 "attachment_id": str(att["id"]),
-            })
-        uploaded_files += 1
-        uploaded_bytes += int(item["size"])
-        item["action"] = "uploaded_chunked" if item["chunk_size"] is not None else "uploaded"
+            },
+        }
 
-    canonical_files = [_canonical_runtime_entry(entry) for entry in manifest_files]
-    canonical_new = {
-        "schema_version": RUNTIME_SCHEMA_VERSION,
+    results: list[tuple[str, dict[str, Any]]] = []
+    if len(jobs) > 1 and worker_count > 1:
+        with ThreadPoolExecutor(max_workers=min(worker_count, len(jobs))) as pool:
+            futures = [pool.submit(_run_job, job) for job in jobs]
+            for future in as_completed(futures):
+                results.append(future.result())
+    else:
+        for job in jobs:
+            results.append(_run_job(job))
+
+    new_manifest_by_path: dict[str, dict[str, Any]] = {}
+    new_packs: dict[str, dict[str, Any]] = {}
+    uploaded_chunks = 0
+    uploaded_packs = 0
+    packed_files = 0
+    transfer_requests = 0
+    for kind, result in results:
+        if kind == "pack":
+            pack_id = str(result["pack_id"])
+            new_packs[pack_id] = result["meta"]
+            uploaded_packs += 1
+            packed_files += int(result["entry_count"])
+            transfer_requests += 1
+            for entry in result["entries"]:
+                new_manifest_by_path[str(entry["path"])] = entry
+        elif kind == "chunked":
+            uploaded_chunks += int(result["chunks"])
+            transfer_requests += int(result["chunks"])
+            entry = result["entry"]
+            new_manifest_by_path[str(entry["path"])] = entry
+        else:
+            transfer_requests += 1
+            entry = result["entry"]
+            new_manifest_by_path[str(entry["path"])] = entry
+
+    manifest_files: list[dict[str, Any]] = []
+    used_packs: dict[str, dict[str, Any]] = {}
+    for item in entries:
+        if item["reusable"]:
+            reused = _reused_runtime_entry(item)
+            manifest_files.append(reused)
+            if reused.get("pack_id"):
+                meta = existing_packs.get(str(reused["pack_id"]))
+                if meta:
+                    used_packs[str(reused["pack_id"])] = meta
+            continue
+        rel = str(item["path"])
+        entry = new_manifest_by_path[rel]
+        manifest_files.append(entry)
+        if rel in pack_by_path:
+            used_packs[str(entry["pack_id"])] = new_packs[str(entry["pack_id"])]
+        if rel in pack_by_path:
+            item["action"] = "uploaded_packed"
+        elif item["chunk_size"] is not None:
+            item["action"] = "uploaded_chunked"
+        else:
+            item["action"] = "uploaded"
+
+    uploaded_files = len(changed_entries)
+    uploaded_bytes = sum(int(e["size"]) for e in changed_entries)
+    schema_version = RUNTIME_PACK_SCHEMA_VERSION if used_packs else RUNTIME_SCHEMA_VERSION
+    manifest_obj: dict[str, Any] = {
+        "schema_version": schema_version,
         "kind": "vision-runtime",
         "profile": profile,
         "delivery_id": delivery_id,
-        "files": canonical_files,
+        "files": [_canonical_runtime_entry(entry) for entry in manifest_files],
     }
+    if used_packs:
+        manifest_obj["packs"] = {
+            pack_id: {
+                "attachment_id": meta["attachment_id"],
+                "size": int(meta["size"]),
+                "sha256": str(meta.get("sha256") or "").lower(),
+            }
+            for pack_id, meta in sorted(used_packs.items())
+        }
+    canonical_files = manifest_obj["files"]
+    canonical_new = _canonical_runtime_manifest(manifest_obj)
     canonical_old = _canonical_runtime_manifest(existing_manifest)
-    # v2 uses ``files``. Older pull implementations fall back to ``files`` when
-    # ``attachments`` is absent, and small-file entries keep ``attachment_id``,
-    # so the alias is unnecessary (and would double the manifest size).
-    manifest_obj = canonical_new
     upload_summary.update(
         uploaded_files=uploaded_files,
         uploaded_bytes=uploaded_bytes,
         uploaded_chunks=uploaded_chunks,
+        uploaded_packs=uploaded_packs,
+        packed_files=packed_files,
+        transfer_requests=transfer_requests,
     )
     manifest_by_path = {str(entry["path"]): entry for entry in manifest_files}
     file_actions = [
@@ -1770,7 +2208,7 @@ def publish_runtime_to_hub(
             "effect_tier": "applied_to_hub_noop",
             "persisted_to_hub": False,
             "changed": False,
-            "schema_version": RUNTIME_SCHEMA_VERSION,
+            "schema_version": schema_version,
             "profile": profile,
             "delivery_id": delivery_id,
             "repository": {"id": repo_id, "slug": repo_obj.get("slug")},
@@ -1801,7 +2239,7 @@ def publish_runtime_to_hub(
         "effect_tier": "applied_to_hub",
         "persisted_to_hub": True,
         "changed": True,
-        "schema_version": RUNTIME_SCHEMA_VERSION,
+        "schema_version": schema_version,
         "profile": profile,
         "delivery_id": delivery_id,
         "repository": {"id": repo_id, "slug": repo_obj.get("slug")},
@@ -1881,6 +2319,8 @@ def _materialize_runtime_chunks(
     dest: Path,
     item: Mapping[str, Any],
     rel: str,
+    *,
+    input_progress: _RuntimeProgress | None = None,
 ) -> None:
     chunks = _ordered_runtime_chunks(rel, item)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1890,19 +2330,47 @@ def _materialize_runtime_chunks(
     digest = hashlib.sha256()
     total = 0
     try:
-        with tmp_path.open("wb") as out:
-            for chunk in chunks:
-                raw = client.download_attachment_bytes(
-                    chunk["attachment_id"], expected_sha256=chunk["sha256"] or None
+        with tempfile.TemporaryDirectory(prefix="vcli-runtime-chunk-") as tmp_dir:
+            part_root = Path(tmp_dir)
+            part_paths: list[Path] = []
+            total_chunks = len(chunks)
+            for position, chunk in enumerate(chunks):
+                part_path = part_root / f"part{position:03d}"
+                chunk_tracker = _RuntimeProgress(
+                    f"runtime pull {rel} chunk {position + 1}/{total_chunks}",
+                    int(chunk["size"]),
                 )
-                if len(raw) != chunk["size"]:
+
+                def on_bytes(amount: int, chunk_progress: _RuntimeProgress = chunk_tracker,
+                             overall: _RuntimeProgress | None = input_progress) -> None:
+                    chunk_progress.advance(amount)
+                    if overall is not None:
+                        overall.advance(amount, emit=False)
+
+                downloaded = _download_attachment_to_path(
+                    client,
+                    chunk["attachment_id"],
+                    part_path,
+                    expected_sha256=chunk["sha256"] or None,
+                    progress=on_bytes,
+                )
+                chunk_tracker.finish()
+                if downloaded != chunk["size"]:
                     raise ValidationError(
                         f"运行时分块 {rel} #{chunk['index']} 大小不一致",
                         code="HUB_RUNTIME_CHUNK_SIZE_MISMATCH",
                     )
-                out.write(raw)
-                digest.update(raw)
-                total += len(raw)
+                part_paths.append(part_path)
+            with tmp_path.open("wb") as out:
+                for part_path in part_paths:
+                    with part_path.open("rb") as source:
+                        while True:
+                            block = source.read(1024 * 1024)
+                            if not block:
+                                break
+                            out.write(block)
+                            digest.update(block)
+                            total += len(block)
         expected_size = item.get("size")
         if expected_size is None or total != int(expected_size):
             raise ValidationError(f"运行时文件大小与清单不一致: {rel}", code="HUB_RUNTIME_CHUNK_SIZE_MISMATCH")
@@ -1923,6 +2391,127 @@ def _materialize_runtime_chunks(
                 pass
 
 
+def _local_runtime_matches(dest: Path, item: Mapping[str, Any]) -> bool:
+    try:
+        if not dest.is_file() or dest.is_symlink():
+            return False
+        expected_size = item.get("size")
+        expected_sha = str(item.get("sha256") or "").lower()
+        if expected_size is None or not expected_sha:
+            return False
+        if dest.stat().st_size != int(expected_size):
+            return False
+        return sha256_file(dest).lower() == expected_sha
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _materialize_runtime_pack(
+    client: HubClient,
+    target: Path,
+    pack_id: str,
+    meta: Mapping[str, Any],
+    entries: Sequence[tuple[Mapping[str, Any], str]],
+    *,
+    progress: _RuntimeProgress | None = None,
+) -> None:
+    attachment_id = str(meta.get("attachment_id") or "")
+    if not attachment_id:
+        raise ValidationError(
+            f"运行时 pack 缺少附件: {pack_id}", code="HUB_RUNTIME_PACK_MISSING"
+        )
+    try:
+        pack_size = int(meta.get("size"))
+    except (TypeError, ValueError):
+        pack_size = -1
+    if pack_size < 0:
+        raise ValidationError(
+            f"运行时 pack 大小非法: {pack_id}", code="HUB_RUNTIME_PACK_SIZE_MISMATCH"
+        )
+    pack_sha = str(meta.get("sha256") or "").lower()
+    with tempfile.TemporaryDirectory(prefix="vcli-runtime-pack-") as tmp_dir:
+        pack_path = Path(tmp_dir) / f"{pack_id}.pack"
+
+        def on_bytes(amount: int) -> None:
+            if progress is not None:
+                progress.advance(amount, label=f"runtime pull pack {pack_id}")
+
+        downloaded = _download_attachment_to_path(
+            client,
+            attachment_id,
+            pack_path,
+            expected_sha256=pack_sha or None,
+            progress=on_bytes,
+        )
+        if downloaded != pack_size:
+            raise ValidationError(
+                f"运行时 pack 大小与清单不一致: {pack_id} (预期 {pack_size}, 实际 {downloaded})",
+                code="HUB_RUNTIME_PACK_SIZE_MISMATCH",
+            )
+        with pack_path.open("rb") as source:
+            for item, rel in entries:
+                try:
+                    offset = int(item.get("pack_offset"))
+                    size = int(item.get("size") or 0)
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError(
+                        f"运行时 pack 条目偏移非法: {rel}", code="HUB_BAD_RUNTIME_MANIFEST"
+                    ) from exc
+                if offset < 0 or size < 0 or offset + size > pack_size:
+                    raise ValidationError(
+                        f"运行时 pack 条目越界: {rel}", code="HUB_UNSAFE_RUNTIME_CHUNK"
+                    )
+                source.seek(offset)
+                data = source.read(size)
+                if len(data) != size:
+                    raise ValidationError(
+                        f"运行时 pack 条目读取不完整: {rel}",
+                        code="HUB_RUNTIME_PACK_SIZE_MISMATCH",
+                    )
+                expected = str(item.get("sha256") or "").lower()
+                actual = hashlib.sha256(data).hexdigest()
+                if expected and actual != expected:
+                    raise ValidationError(
+                        f"运行时文件 SHA-256 校验失败: {rel} (预期 {expected}, 实际 {actual})",
+                        code="HUB_CHECKSUM_MISMATCH",
+                    )
+                dest = target / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_bytes(dest, data)
+
+
+def _materialize_runtime_attachment(
+    client: HubClient,
+    target: Path,
+    item: Mapping[str, Any],
+    rel: str,
+    *,
+    progress: _RuntimeProgress | None = None,
+) -> None:
+    attachment_id = str(item.get("attachment_id") or "")
+    if not attachment_id:
+        raise ValidationError(f"运行时清单缺少附件: {rel}", code="HUB_RUNTIME_ATTACHMENT_MISSING")
+    dest = target / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    def on_bytes(amount: int) -> None:
+        if progress is not None:
+            progress.advance(amount, label=f"runtime/{rel}")
+
+    downloaded = _download_attachment_to_path(
+        client,
+        attachment_id,
+        dest,
+        expected_sha256=str(item.get("sha256") or "") or None,
+        progress=on_bytes,
+    )
+    expected_size = item.get("size")
+    if expected_size is not None and downloaded != int(expected_size):
+        raise ValidationError(
+            f"运行时文件大小与清单不一致: {rel}", code="HUB_RUNTIME_CHUNK_SIZE_MISMATCH"
+        )
+
+
 def pull_runtime_from_hub(
     client: HubClient,
     repo_ref: str,
@@ -1931,8 +2520,9 @@ def pull_runtime_from_hub(
     project_hub: str | None = None,
     ref: str | None = None,
     apply: bool = False,
+    workers: int | None = None,
 ) -> dict[str, Any]:
-    """Preview or materialize a runtime package (v1 or v2 manifest) into an isolated target."""
+    """Preview or materialize a runtime package (v1/v2/v3 manifest) into an isolated target."""
     repo_obj = client.resolve_repository(repo_ref, project_ref=project_hub)
     repo_id = str(repo_obj["id"])
     blobs = client.walk_tree_blobs(repo_id, ref=ref)
@@ -1949,23 +2539,112 @@ def pull_runtime_from_hub(
     files = parsed.get("files") if schema_version >= 2 else (parsed.get("attachments") or parsed.get("files"))
     if not isinstance(files, list) or not parsed.get("delivery_id"):
         raise ValidationError("runtime.manifest.json 格式非法", code="HUB_BAD_RUNTIME_MANIFEST")
+    packs_raw = parsed.get("packs")
+    packs: dict[str, Mapping[str, Any]] = {}
+    if isinstance(packs_raw, Mapping):
+        for pack_id, meta in packs_raw.items():
+            if isinstance(meta, Mapping):
+                packs[str(pack_id)] = meta
     target = Path(target_dir).resolve()
     protected = Path(os.path.abspath("D:/vision_work/bin_win64")).resolve()
     if target == protected or protected in target.parents:
         raise ValidationError("运行时目标禁止指向受保护 bin_win64", code="WORKSPACE_PROTECTED_ROOT")
-    actions = []
+
+    worker_count = _clamp_workers(workers)
+    planned: list[dict[str, Any]] = []
+    actions: list[dict[str, Any]] = []
+    skipped_bytes = 0
+    pending_bytes = 0
+    packed_files = 0
     for item in files:
         if not isinstance(item, Mapping):
             raise ValidationError("runtime.manifest.json 格式非法", code="HUB_BAD_RUNTIME_MANIFEST")
+        rel = _safe_runtime_rel(item.get("path"))
         chunks = item.get("chunks")
-        actions.append({
-            "path": item.get("path"),
+        pack_id = str(item.get("pack_id") or "") if item.get("pack_id") is not None else ""
+        if isinstance(chunks, list) and chunks:
+            kind = "chunks"
+            ordered_chunks = _ordered_runtime_chunks(rel, item)
+        elif pack_id:
+            if pack_id not in packs:
+                raise ValidationError(
+                    f"运行时清单引用未知 pack: {pack_id}", code="HUB_RUNTIME_PACK_MISSING"
+                )
+            meta = packs[pack_id]
+            if not meta.get("attachment_id"):
+                raise ValidationError(
+                    f"运行时 pack 缺少附件: {pack_id}", code="HUB_RUNTIME_PACK_MISSING"
+                )
+            try:
+                offset = int(item.get("pack_offset"))
+                size = int(item.get("size") or 0)
+                pack_size = int(meta.get("size") or 0)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError(
+                    f"运行时 pack 条目偏移非法: {rel}", code="HUB_BAD_RUNTIME_MANIFEST"
+                ) from exc
+            if offset < 0 or size < 0 or offset + size > pack_size:
+                raise ValidationError(
+                    f"运行时 pack 条目越界: {rel}", code="HUB_UNSAFE_RUNTIME_CHUNK"
+                )
+            kind = "pack"
+            ordered_chunks = []
+            packed_files += 1
+        else:
+            kind = "direct"
+            ordered_chunks = []
+            if not item.get("attachment_id"):
+                raise ValidationError(f"运行时清单缺少附件: {rel}", code="HUB_RUNTIME_ATTACHMENT_MISSING")
+        dest = target / rel
+        skip = _local_runtime_matches(dest, item)
+        size = int(item.get("size") or 0)
+        if skip:
+            skipped_bytes += size
+        else:
+            pending_bytes += size
+        action = {
+            "path": rel,
             "size": item.get("size"),
             "sha256": item.get("sha256"),
-            "action": "materialize",
-            "chunked": isinstance(chunks, list) and bool(chunks),
-            "chunks_count": len(chunks) if isinstance(chunks, list) else 0,
+            "action": "skip_unchanged" if skip else "materialize",
+            "chunked": kind == "chunks",
+            "chunks_count": len(ordered_chunks) if kind == "chunks" else 0,
+            "packed": kind == "pack",
+        }
+        if pack_id:
+            action["pack_id"] = pack_id
+        actions.append(action)
+        planned.append({
+            "item": item, "rel": rel, "kind": kind, "skip": skip,
+            "pack_id": pack_id,
         })
+
+    pending = [entry for entry in planned if not entry["skip"]]
+    needed_pack_ids = sorted({str(entry["pack_id"]) for entry in pending if entry["kind"] == "pack"})
+    total_transfer_bytes = 0
+    for entry in pending:
+        if entry["kind"] == "pack":
+            if entry["pack_id"] in needed_pack_ids:
+                meta = packs[entry["pack_id"]]
+                total_transfer_bytes += int(meta.get("size") or 0)
+                needed_pack_ids.remove(entry["pack_id"])
+        else:
+            total_transfer_bytes += int(entry["item"].get("size") or 0)
+    needed_pack_ids = sorted({str(entry["pack_id"]) for entry in pending if entry["kind"] == "pack"})
+    download_summary = {
+        "selected_files": len(planned),
+        "selected_bytes": sum(int(entry["item"].get("size") or 0) for entry in planned),
+        "skipped_unchanged": sum(1 for entry in planned if entry["skip"]),
+        "skipped_unchanged_bytes": skipped_bytes,
+        "pending_files": len(pending),
+        "pending_bytes": pending_bytes,
+        "downloaded_files": 0,
+        "downloaded_bytes": 0,
+        "downloaded_packs": 0,
+        "transfer_requests": 0,
+        "packed_files": packed_files,
+        "transfer_workers": worker_count,
+    }
     result = {
         "applied": False,
         "effect_tier": "previewed",
@@ -1975,25 +2654,75 @@ def pull_runtime_from_hub(
         "profile": parsed.get("profile"),
         "target_dir": str(target),
         "files": actions,
+        "download_summary": download_summary,
         "acceptance_next_steps": ["workspace verify <target>", "project acceptance <project> --workspace <target>"],
     }
     if not apply:
         return result
     xs.assert_no_holders()
     target.mkdir(parents=True, exist_ok=True)
-    for item in files:
-        rel = _safe_runtime_rel(item.get("path"))
-        dest = target / rel
-        chunks = item.get("chunks")
-        if isinstance(chunks, list) and chunks:
-            _materialize_runtime_chunks(client, dest, item, rel)
-            continue
-        att_id = item.get("attachment_id")
-        if not att_id:
-            raise ValidationError(f"运行时清单缺少附件: {rel}", code="HUB_RUNTIME_ATTACHMENT_MISSING")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        raw = client.download_attachment_bytes(str(att_id), expected_sha256=str(item.get("sha256") or "") or None)
-        atomic_write_bytes(dest, raw)
+
+    tasks: list[tuple[str, Any]] = []
+    pack_entries: dict[str, list[tuple[Mapping[str, Any], str]]] = {}
+    for entry in pending:
+        if entry["kind"] == "pack":
+            pack_entries.setdefault(str(entry["pack_id"]), []).append((entry["item"], entry["rel"]))
+    for pack_id in sorted(pack_entries):
+        tasks.append(("pack", (pack_id, packs[pack_id], pack_entries[pack_id])))
+    for entry in pending:
+        if entry["kind"] == "chunks":
+            tasks.append(("chunks", entry))
+        elif entry["kind"] == "direct":
+            tasks.append(("direct", entry))
+
+    tracker = _RuntimeProgress("runtime pull", total_transfer_bytes)
+
+    def _run_download(task: tuple[str, Any]) -> tuple[str, str]:
+        kind, payload = task
+        if kind == "pack":
+            pack_id, meta, entries = payload
+            _materialize_runtime_pack(client, target, pack_id, meta, entries, progress=tracker)
+            return kind, pack_id
+        entry = payload
+        if kind == "chunks":
+            rel = entry["rel"]
+            _materialize_runtime_chunks(
+                client, target / rel, entry["item"], rel, input_progress=tracker
+            )
+            return kind, rel
+        rel = entry["rel"]
+        _materialize_runtime_attachment(client, target, entry["item"], rel, progress=tracker)
+        return kind, rel
+
+    completed: list[tuple[str, str]] = []
+    try:
+        if len(tasks) > 1 and worker_count > 1:
+            with ThreadPoolExecutor(max_workers=min(worker_count, len(tasks))) as pool:
+                futures = [pool.submit(_run_download, task) for task in tasks]
+                for future in as_completed(futures):
+                    completed.append(future.result())
+        else:
+            for task in tasks:
+                completed.append(_run_download(task))
+    finally:
+        tracker.finish()
+
+    downloaded_packs = 0
+    transfer_requests = 0
+    for kind, _ in completed:
+        if kind == "pack":
+            downloaded_packs += 1
+            transfer_requests += 1
+        elif kind == "chunks":
+            transfer_requests += 1
+        else:
+            transfer_requests += 1
+    download_summary.update(
+        downloaded_files=len(pending),
+        downloaded_bytes=pending_bytes,
+        downloaded_packs=downloaded_packs,
+        transfer_requests=transfer_requests,
+    )
     result.update(applied=True, effect_tier="applied_to_disk", persisted_to_disk=True)
     return result
 

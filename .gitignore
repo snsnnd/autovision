@@ -9,7 +9,11 @@ dist/
 client/web/node_modules/
 client/web/.vite/
 client/web/dist/
+studio/web/node_modules/
+studio/web/.vite/
 *.tsbuildinfo
 # 历史误生成的临时目录（测试把 .state 拼进了路径名）
 vision_workharness.statevirt*/
 
+
+/tmp/

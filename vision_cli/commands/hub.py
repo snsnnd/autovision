@@ -188,10 +188,12 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser, c
         help="运行时采集范围：minimal（默认，仅 MVP 必需运行时）或 full（广泛扫描但仍排除工程/日志等）",
     )
     p.add_argument("--apply", action="store_true")
+    p.add_argument("--repack", action="store_true",
+                   help="强制重新打包小文件为 16-32 MiB pack（用于把旧清单迁移到分块/pack 传输）")
     p.set_defaults(op="hub.runtime_publish", handler=lambda a: hub_dom.hub_runtime_publish(
         ctx.cfg(a), a.source_root, repo=a.repo, project_hub=a.project_hub, branch=a.branch,
         message=a.message, profile=a.runtime_profile, server=a.server, token=a.token,
-        timeout=a.timeout, apply=a.apply))
+        timeout=a.timeout, apply=a.apply, repack=a.repack))
 
     p = hub_sub.add_parser("runtime-pull", parents=[common, hub_common], help="拉取运行时制品到隔离目录（默认预览，加 --apply 落盘）")
     p.add_argument("repo", help="运行时仓库 UUID、slug 或 <project>/<repo>")
@@ -274,13 +276,47 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser, c
         apply=a.apply,
     ))
 
-    p = hub_sub.add_parser("runner-run", parents=[common, hub_common], help="在现场工控机运行 Option A 兼容 Hub Runner（轮询领取并执行部署/检测任务）")
+    p = hub_sub.add_parser("runner-update", parents=[common, hub_common], help="更新 Hub Runner 名称/平台/标签/最大并发/状态（If-Match CAS，默认预览，加 --apply 生效）")
+    p.add_argument("runner_id", help="Runner UUID")
+    p.add_argument("--name", help="新名称")
+    p.add_argument("--platform", help="新的 platform（可传空字符串清除）")
+    p.add_argument("--label", action="append", dest="labels", help="替换后的完整标签 key=value（可重复；整体替换当前 labels）")
+    p.add_argument("--clear-labels", action="store_true", help="清空全部 labels")
+    p.add_argument("--max-concurrency", type=int, help="最大并发 1–64")
+    p.add_argument("--status", choices=["ready", "draining", "disabled"], help="调度状态")
+    p.add_argument("--version", type=int, help="显式 CAS 版本号（省略则自动读取当前版本）")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(op="hub.runner_update", handler=lambda a: hub_dom.hub_runner_update(
+        ctx.cfg(a), a.runner_id, name=a.name, platform=a.platform, labels=a.labels,
+        clear_labels=a.clear_labels, max_concurrency=a.max_concurrency, status=a.status,
+        version=a.version, server=a.server, token=a.token, timeout=a.timeout, apply=a.apply,
+    ))
+
+    p = hub_sub.add_parser("runner-restore", parents=[common, hub_common], help="将 disabled 的 Hub Runner 恢复为 ready（默认预览，加 --apply 生效）")
+    p.add_argument("runner_id", help="Runner UUID")
+    p.add_argument("--version", type=int, help="显式 CAS 版本号（省略则自动读取当前版本）")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(op="hub.runner_restore", handler=lambda a: hub_dom.hub_runner_restore(
+        ctx.cfg(a), a.runner_id, version=a.version, server=a.server, token=a.token,
+        timeout=a.timeout, apply=a.apply,
+    ))
+
+    p = hub_sub.add_parser("runner-delete", parents=[common, hub_common], help="永久删除已停用且无运行中任务的 Hub Runner（默认预览，加 --apply 生效）")
+    p.add_argument("runner_id", help="Runner UUID")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(op="hub.runner_delete", handler=lambda a: hub_dom.hub_runner_delete(
+        ctx.cfg(a), a.runner_id, server=a.server, token=a.token,
+        timeout=a.timeout, apply=a.apply,
+    ))
+
+    p = hub_sub.add_parser("runner-run", parents=[common, hub_common], help="在现场工控机运行机器级 Option A Hub Runner；支持多实例注册表、任务实例路由与 --default-instance")
     p.add_argument("--runner-token", help="覆盖 hub_runner_* 凭据（默认读 HUB_RUNNER_TOKEN 或 .state/hub/runner.json）")
     p.add_argument("--once", action="store_true", help="仅轮询并执行至多一个任务后退出")
     p.add_argument("--poll-seconds", type=float, default=2.0, help="空闲轮询间隔秒数（默认 2）")
     p.add_argument("--heartbeat-seconds", type=float, default=15.0, help="任务执行期间心跳间隔秒数（默认 15）")
     p.add_argument("--max-jobs", type=int, help="最多执行 N 个任务后退出")
     p.add_argument("--keep-workspace", action="store_true", help="保留临时工作目录用于排障")
+    p.add_argument("--default-instance", default="main", help="任务未指定实例时使用的本机实例 ID 或名称（默认 main）")
     p.set_defaults(op="hub.runner_run", handler=lambda a: hub_dom.hub_runner_run(
         ctx.cfg(a),
         server=a.server,
@@ -290,6 +326,7 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser, c
         heartbeat_seconds=a.heartbeat_seconds,
         max_jobs=a.max_jobs,
         keep_workspace=a.keep_workspace,
+        default_instance=a.default_instance,
     ))
 
     p = hub_sub.add_parser("deploy", parents=[common, hub_common], help="触发远端现场部署 Job（默认预览，加 --apply 入队，可选 --wait 拉取回执）")

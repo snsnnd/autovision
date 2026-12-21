@@ -62,6 +62,26 @@ vcli-<version>-win64\
 
 ## 4. 安装期 OpenSSH bootstrap
 
+### V7 离线装机
+
+**V8 拆分发布（推荐）**：`tools\build_edge_release.ps1 -ClientDir <运行目录> -Version <版本> -OutDir <发布目录> -OfflineAssetsDir <离线目录>` 分别生成：
+
+- `AutoVisionEdge-runtime-<版本>.zip`：包含 `vision-bridge/`、`vcli_onedir/`、轻量 `bootstrap/` 脚本（含 `ssh-bootstrap/bootstrap-windows.ps1`，不含 `offline_assets` 离线安装包）和 `runtime.json`，用于日常更新；
+- `AutoVisionEdge.exe`：无负载的稳定启动器，读取 `%LOCALAPPDATA%\AutoVisionEdge\current.txt` 指向的 `releases\<版本>`；
+- `Uninstall.exe`：独立卸载器（同时内嵌到 Setup 并复制到安装根目录）；默认停止客户端/Bridge/采集相关进程，删除程序文件、桌面快捷方式和登录自启任务，保留 `state`；界面可勾选同时清除实例与历史数据；支持 `--silent --keep-state|--purge-state`；
+- `AutoVision-Edge-Setup.exe`：离线安装器，内嵌上述运行包、稳定启动器、卸载器和 VC++/WebView2/OpenSSH；首次装机/修复成功后创建桌面快捷方式 `AutoVision Edge.lnk`（指向稳定启动器），重复运行保持幂等；
+- `latest.json` 与 `SHA256SUMS`：更新通道清单（版本、运行包 URL/文件名、大小、SHA-256、说明）。
+
+`vcli edge-update --manifest <latest.json 路径或 URL> [--root DIR] [--keep-releases N] [--apply] [--restart] [--restart-delay SEC]` 默认预览；`--apply` 下载/读取运行包，验证大小和 SHA-256，安全检查 ZIP 路径后解压到 `releases\<版本>`，原子切换 `current.txt`，失败回滚并保留上一版本；状态目录不变。`--restart` 在切换成功后（或已是最新版本时）通过脱离父进程的延迟助手关闭当前 `vision-client.exe`、等待其 sidecar 退出并由 `AutoVisionEdge.exe` 重新启动新版本（默认延迟 6 秒，保留 Daemon 与非目标进程）；桌面客户端顶部也提供「重启客户端」按钮，调用 `POST /api/ipc/edge/restart`。旧版单文件 `-SingleExe` 生成 `AutoVision-Edge-SSH.exe` 仍兼容保留。使用系统 .NET Framework 4.x，内嵌客户端 ZIP 和三个安装包。双击后首次释放到 `%LOCALAPPDATA%\AutoVisionEdge\releases\<构建ID>`，各版本共用 `%LOCALAPPDATA%\AutoVisionEdge\state`（可用 `VISION_STATE_DIR` 覆盖）。每次先检查依赖，缺失时仅提权运行内嵌安装逻辑，复查后以原用户打开客户端。默认自动检查模式：VC++/WebView2 为必需依赖；若本机完全未安装 `sshd` 则自动尝试 best-effort 安装 OpenSSH Server，安装/启动失败不阻塞客户端启动（Hub Runner 不依赖 SSH）；若 `sshd` 已存在但停止/异常，不反复重装也不阻塞启动。`--with-ssh`/`--require-ssh` 强制要求 SSH 成功，`--local`/`--no-ssh` 完全跳过 SSH，`--check` 检查并返回 0 就绪 / 10 核心依赖待装 / 11 仅缺可选 SSH（自动模式会尝试安装后照常启动客户端）。
+
+首次向导填写工位名称和 MVPlatform 目标目录，工程目录固定推导为其 `Project` 子目录。同一目录已有绑定时沿用，否则使用唯一 XML 或匹配 `MVPlatform.cfg` 中 `StartProject` 的 XML。没有明确匹配时保存为空，允许继续配置 Hub，在本机设置中可手动绑定。
+
+`tools\build_ipc_bundle.ps1 -V7Zip <V7客户端ZIP> -OfflineAssetsDir <离线目录> -DistRoot <输出目录>` 生成 `AutoVision-Edge-V7-Offline.zip`。离线目录需包含 `vc_redist.x64.exe`（14.44.35211.0）、`MicrosoftEdgeWebView2RuntimeInstallerX64.exe` 和 `OpenSSH-Win64.msi`（Win32-OpenSSH 10.4.0.0p1-Preview）。升级依赖时核对微软签名并同步 `tools/setup_edge.ps1` 的 SHA-256。
+
+完整解压到长期使用的目录，`Setup.bat` 补齐 VC++ x64、机器级 WebView2 并启动客户端；`Setup-With-SSH.bat` 额外安装或启用 sshd，设置自动启动，新装 MSI 的防火墙规则限定本地子网。已有服务保留原端口和防火墙配置。仅依赖安装需要提权；提示重启时重启后重跑同一入口。日志 `%ProgramData%\AutoVision-Setup.log`。仅检查可用 `powershell -NoProfile -ExecutionPolicy Bypass -File bootstrap\setup_edge.ps1 -InstallSshServer`（不传 `-Apply`）。
+
+客户端从解压目录运行。首次无 MVP 时可稍后配置工程，在本机设置绑定 Hub 地址与 Runner 令牌。此包不含远程凭据、MVP 工程或运行环境；启用 SSH 服务不等同于授权登录。
+
 ### 4.1 默认策略
 
 - 先 **预览**：`tools\ssh_bootstrap.ps1 -Preview` 或 `ssh_bootstrap.plan_install(apply=False)`；
@@ -329,7 +349,7 @@ UAC 被拒绝返回 1223，CLI 应保持失败而不是静默降级或循环弹�
   - `mvp_bridge.exe` 与现场 `MVP_BaseLib.dll` 的 ABI/哈希；
   - `skills/vcli` 与 `docs/cli` 随 CLI 同版本发布，不单独漂移；
 - 采用 onedir 原子替换：下载到临时目录 → 校验 → 重命名旧目录为 `.bak` → 切换 → 失败回滚；
-- 保留 N-1 版本用于回滚；不做无提示后台自动更新；
+- 保留 N-1 版本用于回滚；不做无提示后台自动更新；Edge 客户端更新需显式执行 `vcli edge-update --apply` 或由后续 UI/update helper 触发，更新运行包不含离线依赖；
 - 固定 Python / PyInstaller / 依赖版本于构建流水线，构建产物可复现；
 - 不把模型提示词或 `skills/` 当作安全边界；写入保护仍在 CLI 硬代码（`--apply`、baseline、备份、写后复检）。
 

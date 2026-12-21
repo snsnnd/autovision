@@ -168,13 +168,17 @@ class NativeSessionTests(unittest.TestCase):
         with session as handle:
             self.assertTrue(handle.fingerprint)
             first = handle.request("tree")
+            io_thread = handle._io_thread
             self.assertEqual(first["data"]["echo"], {})
             second = handle.request("get", keys=["a.b"])
+            self.assertIs(handle._io_thread, io_thread)
             self.assertEqual(second["data"]["echo"], {"keys": ["a.b"]})
             metrics = handle.operation_latency
             self.assertEqual(metrics["tree"]["count"], 1)
             self.assertEqual(metrics["get"]["count"], 1)
-        self.assertTrue(workers[0].stdin.closed or workers[0].terminated)
+        self.assertFalse(io_thread.is_alive())
+        self.assertTrue(workers[0].stdin.closed)
+        self.assertFalse(workers[0].terminated)
 
     def test_request_id_mismatch_breaks_session_without_replay(self) -> None:
         calls = {"n": 0}

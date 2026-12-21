@@ -9,6 +9,9 @@ import json
 import os
 import re
 import socket
+import ssl
+import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,11 +26,16 @@ from .xml_store import atomic_write_bytes
 
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 MAX_COMMIT_CHANGES_BATCH = 100
-# Budget the complete UTF-8 JSON body, not decoded blob sizes. This is a
-# conservative client default, not a negotiated capability of every Hub/proxy.
-MAX_COMMIT_REQUEST_BYTES = 2 * 1024 * 1024
+# Budget the complete UTF-8 JSON body, not decoded blob sizes. Match the official
+# Hub application JSON body limit (1 MiB); the server rejects any larger request
+# with 413 PAYLOAD_TOO_LARGE. This is still not a negotiated capability of every
+# Hub/proxy, so callers may lower it via HubClient(max_commit_request_bytes=...).
+MAX_COMMIT_REQUEST_BYTES = 1024 * 1024
 MAX_REST_BLOB_BYTES = 2 * 1024 * 1024
 MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
+_ORIGINAL_URLOPEN = urllib.request.urlopen
+_SSL_CONTEXT = ssl.create_default_context()
+_TRANSFER_BLOCK_BYTES = 256 * 1024
 
 
 def hub_dir(cfg: RuntimeConfig) -> Path:
@@ -176,6 +184,7 @@ class RunnerSettings:
     token: str | None = None
     platform: str = ""
     labels: Mapping[str, str] | None = None
+    device_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -185,6 +194,7 @@ class RunnerSettings:
             "token": self.token,
             "platform": self.platform,
             "labels": dict(self.labels or {}),
+            "device_id": self.device_id,
         }
 
     def public_summary(self, *, config_path: Path | None = None) -> dict[str, Any]:
@@ -196,6 +206,7 @@ class RunnerSettings:
             "token_masked": mask_token(self.token),
             "platform": self.platform,
             "labels": dict(self.labels or {}),
+            "device_id": self.device_id,
             "config_path": str(config_path) if config_path else None,
         }
 
@@ -231,6 +242,7 @@ def load_runner_settings(
         token=token_str,
         platform=str(raw.get("platform") or ""),
         labels=labels,
+        device_id=str(os.environ.get("HUB_RUNNER_DEVICE_ID") or raw.get("device_id") or "").strip() or None,
     )
 
 
@@ -256,13 +268,183 @@ class HubClient:
         token: str | None = None,
         timeout: float = 30.0,
         max_commit_request_bytes: int = MAX_COMMIT_REQUEST_BYTES,
+        runner_device_id: str | None = None,
     ) -> None:
         self.server_url = normalize_server_url(server_url)
         self.token = token.strip() if token else None
+        self.runner_device_id = runner_device_id.strip() if runner_device_id else None
         self.timeout = max(1.0, float(timeout))
         if isinstance(max_commit_request_bytes, bool) or not isinstance(max_commit_request_bytes, int) or max_commit_request_bytes < 1:
             raise UsageError("max_commit_request_bytes 必须是正整数字节数")
         self.max_commit_request_bytes = max_commit_request_bytes
+        self._local = threading.local()
+        self._connections: set[http.client.HTTPConnection] = set()
+        self._connections_lock = threading.Lock()
+        self._supports_streaming_transfer = True
+
+    def close(self) -> None:
+        """Close all pooled keep-alive connections held by this client."""
+        with self._connections_lock:
+            connections = list(self._connections)
+            self._connections.clear()
+        for connection in connections:
+            try:
+                connection.close()
+            except OSError:
+                pass
+        self._local = threading.local()
+
+    def __enter__(self) -> "HubClient":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def _drop_connection(self, key: tuple[str, str, int],
+                         connection: http.client.HTTPConnection) -> None:
+        connections = getattr(self._local, "connections", None)
+        if isinstance(connections, dict):
+            connections.pop(key, None)
+        with self._connections_lock:
+            self._connections.discard(connection)
+        try:
+            connection.close()
+        except OSError:
+            pass
+
+    def _get_connection(self, scheme: str, host: str, port: int,
+                        timeout: float) -> tuple[tuple[str, str, int], http.client.HTTPConnection]:
+        key = (scheme, host, port)
+        connections = getattr(self._local, "connections", None)
+        if not isinstance(connections, dict):
+            connections = {}
+            self._local.connections = connections
+        connection = connections.get(key)
+        if connection is None:
+            if scheme == "https":
+                connection = http.client.HTTPSConnection(
+                    host, port, timeout=timeout, context=_SSL_CONTEXT
+                )
+            else:
+                connection = http.client.HTTPConnection(host, port, timeout=timeout)
+            connections[key] = connection
+            with self._connections_lock:
+                self._connections.add(connection)
+        else:
+            connection.timeout = timeout
+            if connection.sock is not None:
+                try:
+                    connection.sock.settimeout(timeout)
+                except OSError:
+                    pass
+        return key, connection
+
+    def _perform(
+        self,
+        method: str,
+        url: str,
+        *,
+        body: Any = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+        writer: Any = None,
+        progress: Any = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        """Send one HTTP request, reusing a per-thread keep-alive connection.
+
+        If a caller/test replaces ``urllib.request.urlopen`` we keep the legacy
+        path so injected transport failures remain observable.
+        """
+        request_timeout = max(1.0, float(timeout if timeout is not None else self.timeout))
+        request_headers = dict(headers or {})
+        if urllib.request.urlopen is not _ORIGINAL_URLOPEN:
+            data: bytes | None
+            if body is None:
+                data = None
+            elif isinstance(body, (bytes, bytearray)):
+                data = bytes(body)
+            else:
+                data = b"".join(body)
+            request = urllib.request.Request(
+                url, data=data, headers=request_headers, method=method.upper()
+            )
+            with urllib.request.urlopen(request, timeout=request_timeout) as response:
+                raw = response.read()
+                if writer is not None:
+                    writer(raw)
+                    if progress is not None and raw:
+                        progress(len(raw))
+                    raw = b""
+                return response.status, dict(response.headers.items()), raw
+
+        parsed = urllib.parse.urlsplit(url)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https") or not parsed.hostname:
+            raise urllib.error.URLError(f"Unsupported Hub URL: {url}")
+        host = parsed.hostname
+        port = parsed.port or (443 if scheme == "https" else 80)
+        target = parsed.path or "/"
+        if parsed.query:
+            target = f"{target}?{parsed.query}"
+        if "Accept-Encoding" not in request_headers:
+            request_headers["Accept-Encoding"] = "identity"
+
+        method_upper = method.upper()
+        retry_safe = method_upper in ("GET", "HEAD", "OPTIONS")
+        last_error: Exception | None = None
+        for attempt in range(2 if retry_safe else 1):
+            key, connection = self._get_connection(scheme, host, port, request_timeout)
+            reused = connection.sock is not None
+            wrote_any = False
+            try:
+                connection.request(method_upper, target, body=body, headers=request_headers)
+                response = connection.getresponse()
+                status = int(response.status)
+                response_headers = {name: value for name, value in response.getheaders()}
+                if status >= 400 or writer is None:
+                    raw = response.read()
+                    if writer is not None and status < 400:
+                        writer(raw)
+                        if progress is not None and raw:
+                            progress(len(raw))
+                        raw = b""
+                else:
+                    chunks: list[bytes] = []
+                    while True:
+                        block = response.read(_TRANSFER_BLOCK_BYTES)
+                        if not block:
+                            break
+                        wrote_any = True
+                        writer(block)
+                        if progress is not None:
+                            progress(len(block))
+                    raw = b"".join(chunks)
+                if response.will_close:
+                    self._drop_connection(key, connection)
+                return status, response_headers, raw
+            except (http.client.RemoteDisconnected, ConnectionResetError,
+                    BrokenPipeError, http.client.CannotSendRequest,
+                    http.client.ResponseNotReady, http.client.BadStatusLine) as exc:
+                last_error = exc
+                self._drop_connection(key, connection)
+                if retry_safe and attempt == 0 and not wrote_any:
+                    continue
+                raise
+            except (http.client.HTTPException, OSError, TimeoutError, socket.timeout) as exc:
+                last_error = exc
+                self._drop_connection(key, connection)
+                if retry_safe and attempt == 0 and not wrote_any and reused:
+                    continue
+                raise
+        if last_error is not None:
+            raise last_error
+        raise RuntimeError("Hub request failed without a response")  # pragma: no cover
 
     @staticmethod
     def json_bytes(payload: Any) -> bytes:
@@ -351,11 +533,17 @@ class HubClient:
             req_headers.update(headers)
         if auth and self.token and "Authorization" not in req_headers:
             req_headers["Authorization"] = f"Bearer {self.token}"
+        if (auth and self.runner_device_id and path.startswith("/api/v1/runner/")
+                and "X-Runner-Device-Id" not in req_headers):
+            req_headers["X-Runner-Device-Id"] = self.runner_device_id
 
-        req = urllib.request.Request(url, data=body, headers=req_headers, method=method.upper())
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return resp.status, dict(resp.headers.items()), resp.read()
+            status, response_headers, raw = self._perform(
+                method, url, body=body, headers=req_headers, timeout=self.timeout
+            )
+            if status >= 400:
+                self._raise_http_error(status, raw, path)
+            return status, response_headers, raw
         except urllib.error.HTTPError as exc:
             err_body = exc.read()
             self._raise_http_error(exc.code, err_body, path)
@@ -753,23 +941,24 @@ class HubClient:
         *,
         display_name: str | None = None,
         content_type: str = "application/octet-stream",
+        progress: Any = None,
     ) -> dict[str, Any]:
         src = Path(file_path).resolve()
         if not src.is_file():
             raise UsageError(f"待上传附件不存在: {src}")
-        raw = src.read_bytes()
-        if len(raw) > MAX_ATTACHMENT_BYTES:
+        size = src.stat().st_size
+        if size > MAX_ATTACHMENT_BYTES:
             raise ValidationError(
-                f"附件 {src.name} 大小 {len(raw)} 字节超过 Hub 100 MiB 上限",
+                f"附件 {src.name} 大小 {size} 字节超过 Hub 100 MiB 上限",
                 code="HUB_PAYLOAD_TOO_LARGE",
                 source="hub",
             )
         fname = (display_name or src.name).strip()
         boundary = f"----vcliHubBoundary{uuid.uuid4().hex}"
-        parts: list[bytes] = []
+        prefix = bytearray()
 
         def _add_text(name: str, val: str) -> None:
-            parts.append(
+            prefix.extend(
                 (
                     f"--{boundary}\r\n"
                     f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
@@ -780,23 +969,63 @@ class HubClient:
         _add_text("kind", "attachment")
         _add_text("display_name", fname)
         safe_fname = fname.replace('"', "_")
-        parts.append(
+        prefix.extend(
             (
                 f"--{boundary}\r\n"
                 f'Content-Disposition: form-data; name="file"; filename="{safe_fname}"\r\n'
                 f"Content-Type: {content_type}\r\n\r\n"
             ).encode("utf-8")
         )
-        parts.append(raw)
-        parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
-        body = b"".join(parts)
+        suffix = f"\r\n--{boundary}--\r\n".encode("utf-8")
+        total_length = len(prefix) + size + len(suffix)
 
-        _, _, resp_bytes = self.request_raw(
-            "POST",
-            f"/api/v1/repositories/{repo_id}/attachments",
-            body=body,
-            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        )
+        def body_iter():
+            yield bytes(prefix)
+            with src.open("rb") as handle:
+                while True:
+                    block = handle.read(_TRANSFER_BLOCK_BYTES)
+                    if not block:
+                        break
+                    yield block
+                    if progress is not None:
+                        progress(len(block))
+            yield suffix
+            if size == 0 and progress is not None:
+                progress(0)
+
+        url = self._build_url(f"/api/v1/repositories/{repo_id}/attachments")
+        req_headers = {
+            "Accept": "application/json",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Length": str(total_length),
+        }
+        if self.token:
+            req_headers["Authorization"] = f"Bearer {self.token}"
+        if self.runner_device_id:
+            req_headers["X-Runner-Device-Id"] = self.runner_device_id
+        try:
+            status, _, resp_bytes = self._perform(
+                "POST", url, body=body_iter(), headers=req_headers, timeout=self.timeout
+            )
+            if status >= 400:
+                self._raise_http_error(
+                    status, resp_bytes, f"/api/v1/repositories/{repo_id}/attachments"
+                )
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read()
+            self._raise_http_error(
+                exc.code, err_body, f"/api/v1/repositories/{repo_id}/attachments"
+            )
+            raise  # pragma: no cover
+        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, http.client.HTTPException) as exc:
+            raise RuntimeFailure(
+                f"无法连接 Hub ({self.server_url}): {exc}",
+                code="HUB_UNREACHABLE",
+                source="hub",
+                retryable=True,
+                details={"server_url": self.server_url,
+                         "path": f"/api/v1/repositories/{repo_id}/attachments"},
+            ) from exc
         try:
             parsed = json.loads(resp_bytes.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
@@ -823,6 +1052,140 @@ class HubClient:
                     source="hub",
                 )
         return raw
+
+    def download_attachment_to_file(
+        self,
+        attachment_id: str,
+        dest_path: Path,
+        *,
+        expected_sha256: str | None = None,
+        progress: Any = None,
+    ) -> Path:
+        """Stream one attachment to ``dest_path`` with atomic replace and hash verification."""
+        dest = Path(dest_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{dest.name}.", suffix=".part", dir=str(dest.parent)
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        digest = hashlib.sha256()
+        path = f"/api/v1/attachments/{attachment_id}/content"
+        url = self._build_url(path)
+
+        def writer(chunk: bytes) -> None:
+            with tmp_path.open("ab") as out:
+                out.write(chunk)
+            digest.update(chunk)
+
+        try:
+            request_headers = {"Accept": "*/*"}
+            if self.token:
+                request_headers["Authorization"] = f"Bearer {self.token}"
+            status, _, raw = self._perform(
+                "GET", url, headers=request_headers, timeout=self.timeout,
+                writer=writer, progress=progress,
+            )
+            if status >= 400:
+                self._raise_http_error(status, raw, path)
+            actual = digest.hexdigest().lower()
+            if expected_sha256 and actual != expected_sha256.lower():
+                raise ValidationError(
+                    f"附件 {attachment_id} SHA-256 校验失败: 预期 {expected_sha256}, 实际 {actual}",
+                    code="HUB_CHECKSUM_MISMATCH",
+                    source="hub",
+                )
+            os.replace(tmp_path, dest)
+            tmp_path = None  # type: ignore[assignment]
+            return dest
+        except urllib.error.HTTPError as exc:
+            self._raise_http_error(exc.code, exc.read(), path)
+            raise  # pragma: no cover
+        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError,
+                http.client.HTTPException) as exc:
+            raise RuntimeFailure(
+                f"无法连接 Hub ({self.server_url}): {exc}",
+                code="HUB_UNREACHABLE",
+                source="hub",
+                retryable=True,
+                details={"server_url": self.server_url, "path": path},
+            ) from exc
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
+    # ---- Plugin marketplace ----
+
+    def list_plugin_market(
+        self,
+        *,
+        query: str | None = None,
+        category: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        return self.request_json(
+            "GET",
+            "/api/v1/plugins",
+            query={"q": query, "category": category, "limit": limit, "cursor": cursor},
+        )
+
+    def get_market_plugin(self, plugin_id: str) -> dict[str, Any]:
+        return self.request_json("GET", f"/api/v1/plugins/{urllib.parse.quote(plugin_id, safe='')}")
+
+    def get_market_plugin_version(self, plugin_id: str, version: str) -> dict[str, Any]:
+        return self.request_json(
+            "GET",
+            f"/api/v1/plugins/{urllib.parse.quote(plugin_id, safe='')}/versions/"
+            f"{urllib.parse.quote(version, safe='')}",
+        )
+
+    def publish_plugin_package(self, package: bytes) -> dict[str, Any]:
+        status, _, raw = self.request_raw(
+            "POST",
+            "/api/v1/plugins",
+            body=bytes(package),
+            headers={"Content-Type": "application/zip", "Accept": "application/json"},
+        )
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise RuntimeFailure(f"解析 Hub 插件发布响应失败: {exc}", code="HUB_BAD_RESPONSE", source="hub") from exc
+        if not isinstance(parsed, dict):
+            raise RuntimeFailure("Hub 插件发布响应格式非法", code="HUB_BAD_RESPONSE", source="hub")
+        return parsed
+
+    def download_plugin_package(
+        self,
+        plugin_id: str,
+        version: str,
+        *,
+        expected_sha256: str | None = None,
+    ) -> bytes:
+        path = (
+            f"/api/v1/plugins/{urllib.parse.quote(plugin_id, safe='')}/versions/"
+            f"{urllib.parse.quote(version, safe='')}/download"
+        )
+        _, _, raw = self.request_raw("GET", path, headers={"Accept": "*/*"})
+        if expected_sha256:
+            actual = hashlib.sha256(raw).hexdigest().lower()
+            if actual != expected_sha256.lower():
+                raise ValidationError(
+                    f"插件包 SHA-256 校验失败: 预期 {expected_sha256}, 实际 {actual}",
+                    code="HUB_CHECKSUM_MISMATCH",
+                    source="hub",
+                )
+        return raw
+
+    def disable_market_plugin_version(self, plugin_id: str, version: str) -> None:
+        self.request_raw(
+            "DELETE",
+            f"/api/v1/plugins/{urllib.parse.quote(plugin_id, safe='')}/versions/"
+            f"{urllib.parse.quote(version, safe='')}",
+        )
 
     # ---- Runners & Jobs (Automation) ----
 
@@ -852,6 +1215,113 @@ class HubClient:
         if labels:
             payload["labels"] = dict(labels)
         return self.request_json("POST", "/api/v1/runners", payload=payload)
+
+    def get_runner(self, runner_id: str) -> dict[str, Any]:
+        return self.request_json("GET", f"/api/v1/runners/{runner_id}")
+
+    def update_runner(
+        self,
+        runner_id: str,
+        *,
+        version: int | None = None,
+        name: str | None = None,
+        platform: str | None = None,
+        labels: Mapping[str, str] | None = None,
+        max_concurrency: int | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if platform is not None:
+            payload["platform"] = platform
+        if labels is not None:
+            payload["labels"] = dict(labels)
+        if max_concurrency is not None:
+            payload["max_concurrency"] = int(max_concurrency)
+        if status is not None:
+            payload["status"] = status
+        if not payload:
+            raise UsageError("更新 Runner 至少需要一个字段")
+        ver = int(version) if version is not None else int(self.get_runner(runner_id)["version"])
+        return self.request_json(
+            "PATCH",
+            f"/api/v1/runners/{runner_id}",
+            payload=payload,
+            headers={"If-Match": self._if_match(ver)},
+        )
+
+    def restore_runner(self, runner_id: str, *, version: int | None = None) -> dict[str, Any]:
+        if version is None:
+            version = int(self.get_runner(runner_id)["version"])
+        return self.request_json(
+            "POST",
+            f"/api/v1/runners/{runner_id}/restore",
+            payload={},
+            headers={"If-Match": self._if_match(version)},
+        )
+
+    def purge_runner(self, runner_id: str) -> dict[str, Any]:
+        return self.request_json("DELETE", f"/api/v1/runners/{runner_id}/permanent")
+
+    def create_runner_activation(
+        self,
+        runner_id: str,
+        *,
+        version: int | None = None,
+        expires_in_seconds: int = 900,
+    ) -> dict[str, Any]:
+        if version is None:
+            version = int(self.get_runner(runner_id)["version"])
+        return self.request_json(
+            "POST",
+            f"/api/v1/runners/{runner_id}/activation",
+            payload={"expires_in_seconds": int(expires_in_seconds)},
+            headers={"If-Match": self._if_match(version)},
+        )
+
+    def activate_runner(self, activation_code: str, *, device_id: str) -> dict[str, Any]:
+        return self.request_json(
+            "POST",
+            "/api/v1/runner/activate",
+            payload={"activation_code": activation_code, "device_id": device_id},
+            auth=False,
+        )
+
+    def get_runner_me(self) -> dict[str, Any]:
+        return self.request_json("GET", "/api/v1/runner/me")
+
+    def get_runner_config(self) -> dict[str, Any]:
+        return self.request_json("GET", "/api/v1/runner/config")
+
+    def report_runner(
+        self,
+        *,
+        client_version: str,
+        hostname: str = "",
+        os: str = "",
+        arch: str = "",
+        environment: Mapping[str, Any] | None = None,
+        projects: Sequence[Mapping[str, Any]] | None = None,
+        plugins: Sequence[Mapping[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"client_version": client_version}
+        if hostname:
+            payload["hostname"] = hostname
+        if os:
+            payload["os"] = os
+        if arch:
+            payload["arch"] = arch
+        if environment is not None:
+            payload["environment"] = dict(environment)
+        if projects is not None:
+            payload["projects"] = [dict(p) for p in projects]
+        if plugins is not None:
+            payload["plugins"] = [dict(p) for p in plugins]
+        return self.request_json("POST", "/api/v1/runner/report", payload=payload)
+
+    def get_runner_ssh_ca(self) -> dict[str, Any]:
+        return self.request_json("GET", "/api/v1/runner/ssh-ca")
 
     def create_job(
         self,
@@ -983,12 +1453,19 @@ class HubClient:
         stream: str,
         text: str,
     ) -> None:
-        self.request_json(
-            "POST",
-            f"/api/v1/runner/attempts/{attempt_id}/logs",
-            payload={"sequence": int(sequence), "stream": stream, "text": text},
-            headers={"X-Fencing-Token": str(fencing_token)},
-        )
+        payload = {"sequence": int(sequence), "stream": stream, "text": text}
+        headers = {"X-Fencing-Token": str(fencing_token)}
+        path = f"/api/v1/runner/attempts/{attempt_id}/logs"
+        # Long-running steps can outlive a pooled keep-alive connection;
+        # retry once on a fresh connection when the stale socket closes.
+        for attempt in (0, 1):
+            try:
+                self.request_json("POST", path, payload=payload, headers=headers)
+                return
+            except RuntimeFailure as exc:
+                if attempt == 0 and exc.code == "HUB_UNREACHABLE" and exc.retryable:
+                    continue
+                raise
 
     def upload_attempt_artifact(
         self,
@@ -1033,18 +1510,23 @@ class HubClient:
         error_message: str = "",
         result_json: str = "{}",
     ) -> None:
-        self.request_json(
-            "POST",
-            f"/api/v1/runner/attempts/{attempt_id}/result",
-            payload={
-                "state": state,
-                "exit_code": int(exit_code),
-                "error_code": error_code,
-                "error_message": error_message,
-                "result_json": result_json,
-            },
-            headers={"X-Fencing-Token": str(fencing_token)},
-        )
+        payload = {
+            "state": state,
+            "exit_code": int(exit_code),
+            "error_code": error_code,
+            "error_message": error_message,
+            "result_json": result_json,
+        }
+        headers = {"X-Fencing-Token": str(fencing_token)}
+        path = f"/api/v1/runner/attempts/{attempt_id}/result"
+        for attempt in (0, 1):
+            try:
+                self.request_json("POST", path, payload=payload, headers=headers)
+                return
+            except RuntimeFailure as exc:
+                if attempt == 0 and exc.code == "HUB_UNREACHABLE" and exc.retryable:
+                    continue
+                raise
 
     # ---- Attachments Pagination (schema 13) ----
 

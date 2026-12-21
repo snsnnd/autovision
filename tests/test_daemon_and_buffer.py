@@ -215,6 +215,22 @@ class RingBufferTests(unittest.TestCase):
 
 
 class CollectorAndDaemonTests(unittest.TestCase):
+    def test_native_events_reuse_open_session_and_preserve_shm_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td, mock.patch("vision_cli.native_session.NativeSession") as factory:
+            collector = ConnectOnlyCollector(_make_cfg(Path(td)), CollectorConfig(project="P", snap_comp="C"))
+            reader = mock.Mock()
+            collector._shm_readers["ring"] = ("camera", None, reader)
+            session = factory.return_value
+            session.request.side_effect = [{"data": {"events": [{"major": 6}]}}, RuntimeError("offline")]
+            host = {"connected": True, "base": "native://127.0.0.1:18066"}
+            self.assertEqual(collector._poll_native_events(host), [{"major": 6}])
+            self.assertEqual(collector._poll_native_events(host), [])
+            session.open.assert_called_once()
+            session.close.assert_called_once()
+            reader.close.assert_not_called()
+            collector.close()
+            reader.close.assert_called_once()
+
     def test_connect_only_collector_verifies_project_and_fuses_bypass_and_webapi(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -255,6 +271,10 @@ class CollectorAndDaemonTests(unittest.TestCase):
                 res_stopped = collector.run_once()
                 self.assertEqual(res_stopped["host_state"]["reason"], "host_not_running")
                 self.assertEqual(res_stopped["ingested_count"], 0)  # bypass file also deduped!
+                stub.work_state = "1"
+                self.assertEqual(collector._check_host()["reason"], "host_not_running")
+                stub.work_state = "2"
+                self.assertTrue(collector._check_host()["connected"])
 
                 # Matching project & running: advances counter deterministically on wait poll
                 stub.work_state = "正在运行"

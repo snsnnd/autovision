@@ -112,6 +112,24 @@ class HubCommitBatchingTests(unittest.TestCase):
         self.assertEqual(caught.exception.details["commit_progress"]["last_confirmed_head_oid"], None)
         self.assertTrue(caught.exception.partial)
 
+    def test_default_budget_matches_hub_json_body_limit(self):
+        client = hc.HubClient("http://unused")
+        self.assertEqual(hc.MAX_COMMIT_REQUEST_BYTES, 1024 * 1024)
+        self.assertEqual(client.max_commit_request_bytes, 1024 * 1024)
+        # Decoded blobs below the 2 MiB REST file limit can still exceed the
+        # 1 MiB JSON body budget once base64 inflation is counted; they must
+        # split into batches whose serialized bodies stay within the limit.
+        changes = [
+            {"op": "upsert", "path": f"payload-{i}.bin",
+             "content_base64": base64.b64encode(bytes([i]) * 450_000).decode()}
+            for i in range(2)
+        ]
+        batches = client.plan_commit_changes(branch="refs/heads/main", expected_head_oid=None,
+                                             message="m", changes=changes)
+        self.assertEqual(len(batches), 2)
+        for batch in batches:
+            self.assertLessEqual(len(client.json_bytes(batch)), hc.MAX_COMMIT_REQUEST_BYTES)
+
     def test_invalid_budget(self):
         for value in (0, -1, True, 1.5):
             with self.subTest(value=value), self.assertRaises(hc.UsageError):

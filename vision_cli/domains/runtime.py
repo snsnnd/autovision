@@ -20,6 +20,7 @@ from ..config import RuntimeConfig
 from ..envelope import CommandResult, read_stdin_text
 from ..errors import CliError, RuntimeFailure, UsageError, ValidationError
 from .. import host_client as hc
+from .. import native_client as nc
 from .. import xml_store as xs
 
 COUNTERS = ("处理帧数", "检测总数", "发送帧数")
@@ -353,7 +354,7 @@ def _summarize_sampled_frames(keys: list[str], frames: list[dict[str, Any]]) -> 
             s = str(raw).strip()
             cats[s] = cats.get(s, 0) + 1
             try:
-                val = float(s)
+                val = float(s.removesuffix(";"))
                 if math.isfinite(val):
                     nums.append(val)
                 else:
@@ -1560,7 +1561,9 @@ def snap(
     # Fetch image
     image_data: dict[str, Any] | None = None
     candidates = ([image_attr] if image_attr in available else []) if image_attr else [c for c in DEFAULT_IMAGE_CANDIDATES if c in available]
-    fmts = ["BGR24", "MONO8", "jpg"] if png else ["jpg"]
+    fmts = ["jpg"]
+    if png:
+        fmts = ["png"] if nc.is_native_url(base) else ["BGR24", "MONO8", "jpg"]
     log_before = _log_size(cfg) if candidates else 0
     for cand in candidates:
         for fmt in fmts:
@@ -1582,8 +1585,8 @@ def snap(
                 break
             out_bytes = payload.raw_bytes
             actual_fmt = fmt
-            lossless = fmt in ("BGR24", "MONO8")
-            if lossless:
+            lossless = fmt in ("BGR24", "MONO8", "png")
+            if fmt in ("BGR24", "MONO8"):
                 channels = 3 if fmt == "BGR24" else 1
                 out_bytes = _encode_png(payload.width, payload.height, channels, payload.raw_bytes)
                 actual_fmt = "png"
@@ -1780,6 +1783,9 @@ def attr_checkpoint(
     if not targets:
         raise UsageError("checkpoint 至少需要指定一个组件名或 组件.属性 键")
     base = hc.discover_base(cfg.exe_path, url=url)
+    if hc.edge_request.get():
+        from ..edge_monitor import PROJECT, check_project
+        check_project(project or "", hc.get_attributes(base, [PROJECT]))
     resolved_project = project
     if not resolved_project:
         try:
@@ -1801,6 +1807,8 @@ def attr_checkpoint(
             for row in info["attributes"]:
                 aname = str(row["name"])
                 atype = row.get("type")
+                if row.get("output") or row.get("readonly"):
+                    continue
                 if aname in _CHECKPOINT_SKIP_ATTRS or aname.endswith("图像") or atype == 10:
                     continue
                 val = row.get("value")
@@ -1840,6 +1848,7 @@ def attr_rollback(
     *,
     strict: bool = True,
     url: str | None = None,
+    expected_project: str | None = None,
 ) -> CommandResult:
     """Restore online attributes from a saved checkpoint ID or JSON file with strict readback."""
     raw = (checkpoint or "").strip()
@@ -1861,7 +1870,15 @@ def attr_rollback(
     if not isinstance(attrs_obj, dict) or not attrs_obj:
         raise ValidationError(f"检查点无有效属性表: {cand}")
 
-    base = hc.discover_base(cfg.exe_path, url=url or loaded.get("base"))
+    if expected_project is not None:
+        from ..edge_monitor import PROJECT, check_project
+        if not expected_project or cand.resolve().parent != (cfg.state_dir / "checkpoints").resolve():
+            raise ValidationError("请选择当前实例的检查点")
+        check_project(expected_project, {PROJECT: loaded.get("project")})
+        base = hc.edge_base(cfg.exe_path, cfg)
+        check_project(expected_project, hc.get_attributes(base, [PROJECT]))
+    else:
+        base = hc.discover_base(cfg.exe_path, url=url or loaded.get("base"))
     pairs = [(str(k), str(v)) for k, v in attrs_obj.items()]
     res = hc.set_attributes_verified(base, pairs, strict=strict)
     res["checkpoint_id"] = loaded.get("checkpoint_id") or cand.stem

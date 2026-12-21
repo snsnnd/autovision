@@ -7,6 +7,7 @@ import datetime
 import os
 import re
 import subprocess
+import sys
 import time
 from ctypes import wintypes
 from pathlib import Path
@@ -17,8 +18,9 @@ import psutil
 
 from .config import RuntimeConfig
 from .elevate import ElevationRequiredError, is_admin, is_process_elevated
-from .errors import ConflictError, RuntimeFailure, UsageError
+from .errors import ConflictError, RuntimeFailure, UsageError, ValidationError
 from . import host_client as hc
+from . import native_client as nc
 from . import xml_store as xs
 
 WM_CLOSE = 0x0010
@@ -48,7 +50,7 @@ ERROR_ELEVATION_REQUIRED = 740
 _CFG_ENCODINGS = ("utf-8-sig", "utf-8", "gbk")
 _CRASH_WORDS = ("minidump", "出了点小问题", "程序错误", "unhandled exception")
 _REJECT_WORDS = ("为空", "无法打开", "不存在", "加载失败", "打开失败")
-_LOGIN_ERROR_WORDS = ("初始化失败", "登录失败", "失败", "错误")
+_LOGIN_ERROR_WORDS = ("初始化失败", "登录失败", "失败", "错误", "没有管理员权限")
 _OPEN_FAIL_LOG_MARKERS = ("CMarkupPlus 恢复文件失败",)
 
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
@@ -108,6 +110,18 @@ def _user32():
             ctypes.POINTER(ctypes.c_size_t),
         ]
         u32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+        u32.GetMenu.argtypes = [wintypes.HWND]
+        u32.GetMenu.restype = wintypes.HMENU
+        u32.GetSubMenu.argtypes = [wintypes.HMENU, ctypes.c_int]
+        u32.GetSubMenu.restype = wintypes.HMENU
+        u32.GetMenuItemCount.argtypes = [wintypes.HMENU]
+        u32.GetMenuItemCount.restype = ctypes.c_int
+        u32.GetMenuItemID.argtypes = [wintypes.HMENU, ctypes.c_int]
+        u32.GetMenuItemID.restype = wintypes.UINT
+        u32.GetMenuStringW.argtypes = [
+            wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT,
+        ]
+        u32.GetMenuStringW.restype = ctypes.c_int
         _USER32_SINGLETON = u32
     return _USER32_SINGLETON
 
@@ -804,6 +818,264 @@ def _title_matches_project(title: str, proj_path: Path) -> bool:
     return False
 
 
+def _window_project_matches(exe_path: Path, proj_path: Path) -> bool:
+    for proc in running_processes(exe_path):
+        try:
+            for _hwnd, title, cls, _visible in top_windows(proc.pid):
+                if cls != "#32770" and _title_matches_project(title, proj_path):
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+def _find_main_menu_command(hwnd: int, labels: tuple[str, ...]) -> tuple[int, str] | None:
+    """Find a top-level/submenu command ID by normalized label (MVP menu labels)."""
+    try:
+        u32 = _user32()
+    except Exception:
+        return None
+    MF_BYPOSITION = 0x00000400
+
+    def walk(menu: Any, depth: int = 0) -> tuple[int, str] | None:
+        if not menu or depth > 4:
+            return None
+        try:
+            count = int(u32.GetMenuItemCount(menu))
+        except Exception:
+            return None
+        for index in range(max(0, count)):
+            buf = ctypes.create_unicode_buffer(256)
+            try:
+                u32.GetMenuStringW(menu, index, buf, 256, MF_BYPOSITION)
+            except Exception:
+                buf.value = ""
+            sub = u32.GetSubMenu(menu, index)
+            if sub:
+                found = walk(sub, depth + 1)
+                if found is not None:
+                    return found
+                continue
+            try:
+                item_id = int(u32.GetMenuItemID(menu, index))
+            except Exception:
+                continue
+            if not item_id or item_id == 0xFFFFFFFF:
+                continue
+            label = buf.value
+            norm = _norm_btn_label(label)
+            if norm and any(target.lower() in norm for target in labels):
+                return item_id, label
+        return None
+
+    try:
+        menu = u32.GetMenu(hwnd)
+    except Exception:
+        return None
+    if not menu:
+        return None
+    return walk(menu)
+
+
+def _start_project_via_menu(exe_path: Path) -> dict[str, Any]:
+    """Send MVPlatform's 启动工程 command when WebApi only listens after running.
+
+    Newer MFC menu bars expose entries via GetMenu(); the older kernel uses a
+    CMFCMenuBar and the command ID from menu resource 129 (启动工程 = 32880).
+    """
+    main_hwnd = _find_main_window(exe_path)
+    if main_hwnd is None:
+        raise RuntimeFailure("未找到 MVPlatform 主窗口，无法通过菜单启动工程")
+    labels = ("启动工程", "开始运行", "启动")
+    found = _find_main_menu_command(main_hwnd, labels)
+    if found is None:
+        # Menu resource 129 command IDs are stable across the MVP 2.x builds.
+        cmd_id, label, method = 32880, "启动工程", "wm_command_fallback"
+    else:
+        cmd_id, label = found
+        method = "menu_command"
+    send_command(main_hwnd, cmd_id)
+    return {"method": method, "main_hwnd": main_hwnd, "command_id": cmd_id, "label": label}
+
+
+def _ensure_project_runtime(
+    exe_path: Path,
+    cfg: RuntimeConfig,
+    proj_path: Path,
+    *,
+    target: str,
+    run: bool,
+    webapi_port: int | None,
+    allow_empty: bool,
+    base: str | None = None,
+    pid: int | None = None,
+    use_start_project: bool = False,
+    initial_wait_s: float = 10.0,
+    auto_start_cameras: bool = True,
+) -> tuple[str, Any, list[dict[str, Any]], dict[str, Any] | None]:
+    menu_started: dict[str, Any] | None = None
+    open_fallback: dict[str, Any] | None = None
+    if base is None:
+        try:
+            base = _discover_webapi_with_retry(
+                exe_path, cfg=cfg, port=webapi_port, wait_s=initial_wait_s,
+            )
+        except RuntimeFailure as first_error:
+            if not (run and target == "mvp"):
+                raise
+            # Some older kernels ignore StartProject and open an empty main
+            # window. If a main window exists without the bound project title,
+            # use the regular open dialog first; WebApi then comes up.
+            if _find_main_window(exe_path) is not None and not _window_project_matches(exe_path, proj_path):
+                try:
+                    open_fallback = open_project(
+                        cfg, str(proj_path), target=target, backend="auto", timeout=40.0,
+                    )
+                    base = _discover_webapi_with_retry(
+                        exe_path, cfg=cfg, port=webapi_port, wait_s=12.0,
+                    )
+                except Exception as open_exc:
+                    if not _window_project_matches(exe_path, proj_path):
+                        raise RuntimeFailure(
+                            f"{first_error}；尝试通过打开工程对话框加载失败: {open_exc}",
+                            details={"phase": "project_open", "ports": hc.listening_ports_for_exe(exe_path)},
+                        ) from first_error
+            if base is None:
+                try:
+                    menu_started = _start_project_via_menu(exe_path)
+                    base = _discover_webapi_with_retry(
+                        exe_path, cfg=cfg, port=webapi_port,
+                        wait_s=max(45.0, initial_wait_s),
+                    )
+                except Exception as menu_exc:
+                    raise RuntimeFailure(
+                        f"{first_error}；尝试通过宿主菜单启动工程失败: {menu_exc}",
+                        details={"phase": "menu_start", "ports": hc.listening_ports_for_exe(exe_path)},
+                    ) from first_error
+    if use_start_project and pid is not None and nc.is_native_url(base):
+        if not any(ep["pid"] == pid and ep["port"] == nc.NATIVE_TCP_PORT
+                   for ep in hc.listening_endpoints_for_exe(exe_path)):
+            raise RuntimeFailure("无法确认 18066 属于本次启动的宿主", details={"pid": pid})
+    ident = hc.get_attributes(base, ["组件管理器.当前工程名称", "组件管理器.工作状态"])
+    actual_name = str(ident.get("组件管理器.当前工程名称") or "").strip()
+    expected = {proj_path.name.casefold(), proj_path.stem.casefold()}
+    if Path(actual_name).name.casefold() not in expected:
+        raise RuntimeFailure(
+            f"宿主返回当前工程 {actual_name!r} 与目标 {proj_path.name!r} 不一致，拒绝写入启停开关"
+        )
+    if (use_start_project or menu_started is not None) and not hc.get_components(base) and not allow_empty:
+        raise RuntimeFailure(
+            f"{exe_path.name} 已启动但工程 {proj_path.name} 的组件树为空，无法确认加载成功",
+            details={"phase": "project_load", "pid": pid, "project": actual_name,
+                     "components_count": 0, "exe": str(exe_path)},
+        )
+    work_state = ident.get("组件管理器.工作状态")
+    cameras_started: list[dict[str, Any]] = []
+    if run:
+        if not _work_state_is_running(work_state):
+            hc.set_attributes_verified(base, [("组件管理器.启停开关", "true")])
+            deadline_run = time.monotonic() + 8.0
+            while time.monotonic() < deadline_run:
+                vals = hc.get_attributes(base, ["组件管理器.工作状态"])
+                work_state = vals.get("组件管理器.工作状态")
+                if _work_state_is_running(work_state):
+                    break
+                time.sleep(0.25)
+        if not _work_state_is_running(work_state):
+            raise RuntimeFailure(f"工程启动后未进入正在运行状态: {work_state!r}")
+        if auto_start_cameras:
+            cameras_started = _auto_start_cameras(base)
+    return base, work_state, cameras_started, menu_started
+
+
+def _attach_running_host(
+    cfg: RuntimeConfig,
+    exe_path: Path,
+    proj_path: Path,
+    *,
+    target: str,
+    run: bool,
+    window_mode: str,
+    allow_empty: bool,
+    webapi_port: int | None,
+    auto_start_cameras: bool,
+    ensure_webapi: bool,
+) -> dict[str, Any]:
+    if target != "mvp":
+        raise ConflictError(f"{exe_path.name} 已在运行，请先执行 host stop")
+    if ensure_webapi:
+        raise ConflictError("宿主已在运行，无法写入 WebApi 配置；请先 host stop")
+    procs = running_processes(exe_path)
+    if not procs:
+        raise RuntimeFailure(f"{exe_path.name} 未在运行")
+    _ensure_uipi_for_procs(exe_path, procs)
+    _login_clicked, _main_hwnd = _confirm_login_and_wait_main(exe_path, timeout=20.0)
+    base: str | None = None
+    loaded = False
+    try:
+        base = hc.discover_base(exe_path, timeout=1.5, cfg=cfg)
+    except RuntimeFailure:
+        base = None
+    if base is not None:
+        try:
+            ident = hc.get_attributes(base, ["组件管理器.当前工程名称", "组件管理器.工作状态"])
+            actual = str(ident.get("组件管理器.当前工程名称") or "").strip()
+            expected = {proj_path.name.casefold(), proj_path.stem.casefold()}
+            loaded = bool(actual) and Path(actual).name.casefold() in expected
+            if loaded and not allow_empty and not hc.get_components(base):
+                loaded = False
+        except RuntimeFailure:
+            loaded = False
+    opened = False
+    open_info: dict[str, Any] = {"matched_by": "runtime"} if loaded else {}
+    if not loaded:
+        if not _window_project_matches(exe_path, proj_path):
+            open_info = open_project(
+                cfg, str(proj_path), target=target, backend="auto", timeout=40.0,
+            )
+            opened = True
+            base = None
+        else:
+            open_info = {"matched_by": "window_title"}
+            base = None
+    base, work_state, cameras_started, menu_started = _ensure_project_runtime(
+        exe_path,
+        cfg,
+        proj_path,
+        target=target,
+        run=run,
+        webapi_port=webapi_port,
+        allow_empty=allow_empty,
+        base=base,
+        pid=procs[0].pid,
+        use_start_project=False,
+        initial_wait_s=8.0,
+        auto_start_cameras=auto_start_cameras,
+    )
+    if window_mode == "hidden":
+        _hide_process_windows(exe_path)
+    elif window_mode == "normal":
+        bring_on_screen(exe_path)
+    return {
+        "started": False,
+        "attached": True,
+        "already_running": True,
+        "target": target,
+        "pid": procs[0].pid,
+        "pids": [p.pid for p in procs],
+        "exe": str(exe_path),
+        "project": str(proj_path),
+        "run": run,
+        "window_mode": window_mode,
+        "state": work_state,
+        "opened": opened,
+        **({"camera_started": cameras_started} if cameras_started else {}),
+        **({"menu_start": menu_started} if menu_started else {}),
+        **open_info,
+        "load_method": "attach_open" if opened else "attach",
+    }
+
+
 def _confirm_login_and_wait_main(exe_path: Path, *, timeout: float = 25.0) -> tuple[bool, int]:
     """Handle the MFC startup ``登录`` modal if shown and wait until ``MVPlatform`` main frame is up."""
     deadline = time.monotonic() + timeout
@@ -962,6 +1234,8 @@ def _wait_project_loaded(
 
         # Fallback: WebApi may already report the loaded project even while iconic/hidden
         for port in hc.listening_ports_for_exe(exe_path):
+            if port == nc.NATIVE_TCP_PORT:
+                continue
             try:
                 base = hc.base_of(port)
                 vals = hc.get_attributes(base, ["组件管理器.当前工程名称"])
@@ -1229,6 +1503,19 @@ def _open_project_powershell(
     }
 
 
+def _check_detector_links(path: Path) -> None:
+    """Reject a detector binding that crashes the SDK during attribute enumeration."""
+    text = xs.read_text(path)
+    if "<LinkAttr>" not in text:
+        return
+    for name in xs.unsafe_detector_links(xs.top_component_map(text)):
+        raise ValidationError(
+            f"{name}.用户注释 上的 LinkAttr 可能导致原生属性查询时宿主退出；"
+            f"请先用 comp link {path.stem} {name}.用户注释 --clear 预览清除",
+            details={"stage": "preflight", "project": str(path), "component": name},
+        )
+
+
 def open_project(
     cfg: RuntimeConfig,
     project: str,
@@ -1246,6 +1533,10 @@ def open_project(
     """
     if backend not in ("native", "powershell", "auto"):
         raise UsageError(f"backend 必须为 native/powershell/auto，收到: {backend!r}")
+    if submit:
+        path = cfg.resolve_project_file(project)
+        if path.is_file():
+            _check_detector_links(path)
     if backend == "native":
         return _open_project_native(cfg, project, target=target, submit=submit, timeout=timeout)
     if backend == "powershell":
@@ -1264,6 +1555,7 @@ def open_project(
 def _discover_webapi_with_retry(
     exe_path: Path,
     *,
+    cfg: RuntimeConfig | None = None,
     port: int | None = None,
     wait_s: float = 45.0,
     probe_timeout: float = 3.0,
@@ -1272,7 +1564,7 @@ def _discover_webapi_with_retry(
     last_err: Exception | None = None
     while time.monotonic() < deadline:
         try:
-            return hc.discover_base(exe_path, port=port, timeout=probe_timeout)
+            return hc.discover_base(exe_path, port=port, timeout=probe_timeout, cfg=cfg)
         except RuntimeFailure as exc:
             last_err = exc
             time.sleep(0.5)
@@ -1283,7 +1575,7 @@ def _discover_webapi_with_retry(
 
 def _work_state_is_running(value: Any) -> bool:
     """Accept native numeric state and legacy WebApi localized state values."""
-    return str(value or "").strip().casefold() in {"2", "working", "正在运行".casefold()}
+    return hc.work_state_is_running(value)
 
 
 def _auto_start_cameras(base: str) -> list[dict[str, Any]]:
@@ -1317,15 +1609,18 @@ def _popen_host(exe_path: Path, cwd: Path, window_mode: str) -> subprocess.Popen
         startupinfo.dwFlags |= STARTF_USESHOWWINDOW
         startupinfo.wShowWindow = SW_SHOWMINNOACTIVE
     base_flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    streams = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if exe_path.name.casefold() == "mvp_console.exe":
+        # Keep an independent input buffer for the SDK's interactive exit command.
+        base_flags = subprocess.CREATE_NEW_CONSOLE
+        streams = {}
     try:
         proc = subprocess.Popen(
             [str(exe_path)],
             cwd=str(cwd),
             startupinfo=startupinfo,
             creationflags=base_flags | CREATE_BREAKAWAY_FROM_JOB,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            **streams,
         )
         setattr(proc, "_vcli_job_detached", True)
         return proc
@@ -1337,9 +1632,7 @@ def _popen_host(exe_path: Path, cwd: Path, window_mode: str) -> subprocess.Popen
             cwd=str(cwd),
             startupinfo=startupinfo,
             creationflags=base_flags,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            **streams,
         )
         setattr(proc, "_vcli_job_detached", False)
         return proc
@@ -1366,6 +1659,9 @@ def start_host(
     webapi_port: int | None = None,
     window_mode: str = "minimized",
     dry_run: bool = False,
+    require_start_project: bool = False,
+    auto_start_cameras: bool = True,
+    allow_empty: bool = False,
 ) -> dict[str, Any]:
     if window_mode not in ("normal", "minimized", "hidden"):
         raise UsageError(f"window_mode 必须为 normal/minimized/hidden，收到: {window_mode}")
@@ -1381,10 +1677,25 @@ def start_host(
     proj_path = cfg.resolve_project_file(project) if project else None
     if proj_path is not None and not proj_path.is_file():
         raise UsageError(f"目标工程不存在: {proj_path}")
+    if proj_path is not None:
+        _check_detector_links(proj_path)
+    bundled = proj_path is not None and proj_path == (cfg.bin_dir / "Project" / proj_path.name).resolve()
+    if target == "console" and proj_path is not None and not bundled:
+        raise UsageError("Console 按文件名加载工程，目标必须位于当前 bin-dir 的 Project 目录")
 
+    cur_cfg = cfg_values(cfg_path) if cfg_path.is_file() else {}
+    # StartProject is a filename, and AutoRun can start equipment before verification.
+    use_start_project = bundled and (target == "console" or (
+        cur_cfg.get("MVPServerIP") == "local" and cur_cfg.get("AutoRun") == "false"
+        and "StartProject" in cur_cfg
+    ))
+    method = "StartProject" if use_start_project else ("dialog" if proj_path else None)
+    if require_start_project and not use_start_project:
+        raise ConflictError("启动配置已变化，无法安全使用 StartProject")
     if dry_run:
         return {
             "dry_run": True,
+            "load_method": method,
             "target": target,
             "exe": str(exe_path),
             "project": str(proj_path) if proj_path else None,
@@ -1395,6 +1706,13 @@ def start_host(
         }
 
     if running_processes(exe_path):
+        if project is not None and target == "mvp":
+            return _attach_running_host(
+                cfg, exe_path, proj_path, target=target, run=run,
+                window_mode=window_mode, allow_empty=allow_empty,
+                webapi_port=webapi_port, auto_start_cameras=auto_start_cameras,
+                ensure_webapi=ensure_webapi,
+            )
         raise ConflictError(f"{exe_path.name} 已在运行，请先执行 host stop")
 
     if ensure_webapi and proj_path is not None:
@@ -1407,12 +1725,11 @@ def start_host(
         doc.ensure_webapi(tpl, port=webapi_port or hc.DEFAULT_PORT)
         doc.commit(apply=True, backup_root=cfg.backup_dir, strict=True)
 
-    if target == "console" and proj_path is not None:
-        cfg_set(cfg, [("StartProject", proj_path.stem)], apply=True, target="console")
-    elif target == "mvp" and cfg_path.is_file():
-        cur_cfg = cfg_values(cfg_path)
-        if cur_cfg.get("StartProject"):
-            cfg_set(cfg, [("StartProject", "")], apply=True, target="mvp")
+    if use_start_project:
+        # A bare stem is echoed as the current project even when no XML was loaded.
+        cfg_set(cfg, [("StartProject", proj_path.name)], apply=True, target=target)
+    elif target == "mvp" and cur_cfg.get("StartProject"):
+        cfg_set(cfg, [("StartProject", "")], apply=True, target="mvp")
 
     try:
         proc = _popen_host(exe_path, cfg.bin_dir, window_mode)
@@ -1448,9 +1765,10 @@ def start_host(
             bring_on_screen(exe_path)
         return {"started": True, "target": target, "pid": proc.pid, "exe": str(exe_path), "window_mode": window_mode}
 
-    open_info: dict[str, Any] = {}
+    open_info: dict[str, Any] = {"load_method": method}
     if target == "mvp":
         _login_clicked, main_hwnd = _confirm_login_and_wait_main(exe_path, timeout=25.0)
+    if method == "dialog":
         time.sleep(1.5)  # Allow CMainFrame toolbars & idle update handlers to finish setup
 
         send_command(main_hwnd, ID_FILE_OPEN)
@@ -1471,37 +1789,31 @@ def start_host(
             timeout=40.0,
             ignore_hwnds={dlg},
         )
-        open_info = {"dialog_text": dialog_text, **loaded_info}
+        open_info.update(dialog_text=dialog_text, **loaded_info)
 
-        if window_mode == "normal":
-            moved = bring_on_screen(exe_path)
-            if moved:
-                open_info["window_restore"] = moved
+    if target == "mvp" and window_mode == "normal":
+        moved = bring_on_screen(exe_path)
+        if moved:
+            open_info["window_restore"] = moved
 
     work_state = None
     cameras_started: list[dict[str, Any]] = []
-    if run:
-        base = _discover_webapi_with_retry(exe_path, port=webapi_port, wait_s=45.0)
-        ident = hc.get_attributes(base, ["组件管理器.当前工程名称", "组件管理器.工作状态"])
-        actual_name = str(ident.get("组件管理器.当前工程名称") or "").strip()
-        expected = {proj_path.name.casefold(), proj_path.stem.casefold()}
-        if actual_name and Path(actual_name).name.casefold() not in expected and actual_name.casefold() not in expected:
-            raise RuntimeFailure(
-                f"WebApi 返回当前工程 {actual_name!r} 与目标 {proj_path.name!r} 不一致，拒绝写入启停开关"
-            )
-        work_state = ident.get("组件管理器.工作状态")
-        if not _work_state_is_running(work_state):
-            hc.set_attributes_verified(base, [("组件管理器.启停开关", "true")])
-            deadline_run = time.monotonic() + 8.0
-            while time.monotonic() < deadline_run:
-                vals = hc.get_attributes(base, ["组件管理器.工作状态"])
-                work_state = vals.get("组件管理器.工作状态")
-                if _work_state_is_running(work_state):
-                    break
-                time.sleep(0.25)
-        if not _work_state_is_running(work_state):
-            raise RuntimeFailure(f"工程启动后未进入正在运行状态: {work_state!r}")
-        cameras_started = _auto_start_cameras(base)
+    menu_started: dict[str, Any] | None = None
+    if run or use_start_project:
+        base, work_state, cameras_started, menu_started = _ensure_project_runtime(
+            exe_path,
+            cfg,
+            proj_path,
+            target=target,
+            run=run,
+            webapi_port=webapi_port,
+            allow_empty=allow_empty,
+            base=None,
+            pid=proc.pid,
+            use_start_project=use_start_project,
+            initial_wait_s=10.0 if run else 45.0,
+            auto_start_cameras=auto_start_cameras,
+        )
 
     if window_mode == "hidden":
         _hide_process_windows(exe_path)
@@ -1524,6 +1836,7 @@ def start_host(
         "window_mode": window_mode,
         "state": work_state,
         **({"cameras": cameras_started} if cameras_started else {}),
+        **({"menu_start": menu_started} if menu_started else {}),
         **extra,
         **open_info,
     }
@@ -1536,10 +1849,13 @@ def stop_host(
     save: bool | None = None,
     force: bool = False,
     timeout: float = 8.0,
+    expected_pid: int | None = None,
 ) -> dict[str, Any]:
     """Stop target process cleanly (supports hidden windows). Never edits any project XML."""
     exe_path, _cfg_path = target_paths(cfg, target)
     procs = running_processes(exe_path)
+    if expected_pid is not None and [p.pid for p in procs] != [expected_pid]:
+        raise ConflictError("宿主 PID 已变化，未发送关闭请求")
     if not procs:
         return {"stopped": True, "target": target, "already_stopped": True, "pids": []}
 
@@ -1547,6 +1863,15 @@ def stop_host(
     if not force:
         _ensure_uipi_for_procs(exe_path, procs)
         for p in procs:
+            if target == "console" and not getattr(sys, "frozen", False):
+                # Attach in a child so the CLI never detaches its own console.
+                helper = Path(__file__).with_name("_console_exit.py")
+                result = subprocess.run(
+                    [sys.executable, str(helper), str(p.pid)],
+                    creationflags=subprocess.DETACHED_PROCESS, check=False,
+                )
+                if result.returncode == 0:
+                    continue
             for hwnd, title, _cls, visible in top_windows(p.pid):
                 if visible or title:
                     post_close(hwnd)
@@ -1605,12 +1930,51 @@ _SESSION_START_MARKERS = (
     "启动web服务成功",
     "OnStartWorking called",
 )
+# MVP WebApi logs every HTTP request as ``* HH-MM-SS-mmm   mvp/<endpoint>``.
+# Routine polling endpoints dominate the log tail and are not useful alerts.
+_ROUTINE_WEBAPI_RE = re.compile(
+    r"^[!*]\s+\d{2}-\d{2}-\d{2}-\d+\s+mvp/"
+    r"(?:get-attributes|get-components-list|get-component-info|get-component-image|set-attributes)\s*$"
+)
+MAX_LOG_TAIL_BYTES = 512 * 1024
 
 
 def _is_benign_log_error(line: str) -> bool:
     if _TCC_PRINT_RE.match(line.lstrip()):
         return True
     return any(marker in line for marker in _BENIGN_LOG_MARKERS)
+
+
+def _is_routine_request_log(line: str) -> bool:
+    return bool(_ROUTINE_WEBAPI_RE.match(line.strip()))
+
+
+def _is_filtered_noise(line: str) -> bool:
+    return _is_benign_log_error(line) or _is_routine_request_log(line)
+
+
+def _read_log_window(log_path: Path, *, since_bytes: int, max_tail_bytes: int | None = None) -> tuple[bytes, bool]:
+    """Read from ``since_bytes`` or at most the last ``max_tail_bytes``.
+
+    Tail reads discard a partial first line so callers never see a chopped
+    timestamp/line.  Returns ``(raw, truncated_tail)``.
+    """
+    if max_tail_bytes is None:
+        max_tail_bytes = MAX_LOG_TAIL_BYTES
+    size = log_path.stat().st_size
+    if since_bytes > 0:
+        start = min(since_bytes, size)
+        with log_path.open("rb") as handle:
+            handle.seek(start)
+            return handle.read(), False
+    start = max(0, size - max(1, int(max_tail_bytes)))
+    with log_path.open("rb") as handle:
+        handle.seek(start)
+        raw = handle.read()
+    if start > 0:
+        newline = raw.find(b"\n")
+        raw = raw[newline + 1 :] if newline >= 0 else b""
+    return raw, start > 0
 
 
 def read_logs(
@@ -1627,9 +1991,7 @@ def read_logs(
     log_path = cfg.log_dir / f"{date_str}.log"
     if not log_path.is_file():
         return {"path": str(log_path), "exists": False, "lines": [], "error_count": 0}
-    raw = log_path.read_bytes()
-    if since_bytes > 0:
-        raw = raw[min(since_bytes, len(raw)) :]
+    raw, truncated_tail = _read_log_window(log_path, since_bytes=since_bytes)
     decoded = [ln for ln in raw.decode("gbk", errors="replace").splitlines() if ln.strip()]
     if since_last_session and since_bytes <= 0 and decoded:
         start_idx = 0
@@ -1645,10 +2007,14 @@ def read_logs(
 
     all_errors = [line for line in decoded if line.lstrip().startswith("!")]
     filtered_noise = 0
+    filtered_error_noise = 0
+    filtered_request_noise = 0
     if exclude_noise:
         error_lines = [ln for ln in all_errors if not _is_benign_log_error(ln)]
-        filtered_noise = len(all_errors) - len(error_lines)
-        body_lines = [ln for ln in decoded if not (ln.lstrip().startswith("!") and _is_benign_log_error(ln))]
+        filtered_error_noise = len(all_errors) - len(error_lines)
+        body_lines = [ln for ln in decoded if not _is_filtered_noise(ln)]
+        filtered_request_noise = sum(1 for ln in decoded if _is_routine_request_log(ln))
+        filtered_noise = filtered_error_noise + filtered_request_noise
     else:
         error_lines = all_errors
         body_lines = decoded
@@ -1660,7 +2026,10 @@ def read_logs(
         "total_lines": len(decoded),
         "error_count": len(error_lines),
         "lines": selected,
+        "truncated_tail": truncated_tail,
     }
     if exclude_noise:
         out["filtered_noise_count"] = filtered_noise
+        out["filtered_error_noise_count"] = filtered_error_noise
+        out["filtered_request_noise_count"] = filtered_request_noise
     return out

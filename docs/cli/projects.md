@@ -166,6 +166,10 @@ Com_dll 库
 
 ## 7. `project sync`
 
+若 `host native-save` 报告缺失 `VerifyFileLen`，将 `data.repair_plan` 单独保存为 `repair.json`（内容 `{"repair_verify_len":true}`）。执行 `project sync demo --plan repair.json --verbose` 预览。确认原文件及目标路径，停机后加 `--apply`，再执行 `project validate demo --strict --with-resources`。此计划只接受以组件管理器开头、缺少长度标签的导出文件，不能混用其他编辑。保留正文，按 GBK 字节数补齐标签，沿用持有进程检查、基线比对、备份、原子写入及严格复检。
+
+严格校验及事务提交拒绝图像检测器 `用户注释` 上的 `LinkAttr`。已有异常工程可用 `comp link demo 图像检测器-3.用户注释 --clear` 预览清除，核对后再 `--apply`。
+
 ```powershell
 python -m vision_cli project sync demo --plan plan.json --json
 python -m vision_cli project sync demo --plan - --apply --min-json

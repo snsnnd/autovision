@@ -175,6 +175,7 @@ if ($LASTEXITCODE -ne 0) { Write-Host "doctor FAILED: $LASTEXITCODE" }
 - Runner 任务日志保存在 Hub 端；本地调试用 `hub runner-run --once --keep-workspace` 保留 attempt 工作区。
 - `state status` 查看各状态域占用；`state gc --json` 默认只预览，确认后 `--apply`。
 - 默认保留：backups 10、checkpoints 20、shares 5、history 500、tune_runs 20、tune_workspaces 3、evidence 50；`state gc` **不会删除** memos/flows/pin 样本。
+- 已安装的 Edge（存在 `current.txt`）在 Daemon / 桌面桥后台每小时自动执行一次保留清理：每日 MVP 日志默认保留 14 天且总量不超过 200 MiB（始终保留当天日志），旧 runtime release 只保留当前及最近 2 个，监测 `samples.db` 按 `samples_max_rows`（默认 200,000）裁剪并执行 WAL checkpoint，超限异步抓图默认保留 30 天；可在 `<state_dir>/retention.json` 覆盖 `interval_s/log_keep_days/log_max_bytes/releases_keep/samples_max_rows/captures_keep_days`。开发目录 `.state` 与原始 `bin_win64/log` 不会被自动清理。
 - 现场证据目录应在验收结束后归档，不要依赖 `.state` 长期保存。
 
 ---

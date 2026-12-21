@@ -1,5 +1,9 @@
 # 验收台账（当前实现，绑定真实测试）
 
+现场执行入口：[全量实测与压测方案](field-plan.md) · [逐命令测试清单](field-checklist.md)。两份文档为待执行计划，不计入下表的已验证证据。
+
+现场记录：[2026-12-17 第一轮实测与短压测](field-20261217a.md) · [StartProject 冷启动与 bridge 复测](field-20261217a-fixes.md#startproject) · [第二轮双版本和恢复测试](field-20261217b.md)。
+
 本台账回答一个问题：**现在就别的东西，仓库里到底有哪条测试能证明？**
 
 与 [L0 迁移验收](../refactor/l0/05-acceptance.md) 的 W/R/V/O 编号不同：那些编号是**未来设计需求**，明确写着"不是现有测试名"；本台账每一条都必须绑定仓库内真实存在的 `tests/<file>.py::<Class>.<method>`，并且状态只能写 **通过（离线自动化）** 或 **未验证**。
@@ -65,6 +69,16 @@
 | F06 | 原生 IO XML 预览不写、apply 读回校验 | `comm xml-set` 预览与 `--apply` | 宿主在线 | 预览不写运行态；`--apply` 读回验证 | 1（`--apply` 时） | 0 / ok | 成功：`Verified`（运行时） | `tests/test_comm_native.py::NativeCommTests.test_xml_set_preview_does_not_write_and_apply_verifies_readback` | 通过（离线自动化） |
 | F07 | 回执 tier 词表不得漂移 | AST 扫描 `vision_cli/**/*.py` 的 `effect_tier` 字面量 | 全仓 | 所有值属于契约词表；注册表潜在效果 tier 走独立白名单 | **0** | — / — | 出现非词表值即失败，避免调用方把未知 tier 当成"未变更" | `tests/test_write_receipts.py::EffectTierVocabularyTests.test_effect_tier_literals_use_the_documented_vocabulary` | 通过（离线自动化） |
 | F08 | 状态回收预览与执行口径一致 | `state gc`（预览 vs `--apply`） | 超限 backups/shares/replays/history | 预览报告的 `reclaimed_bytes` 与真实执行一致（含只在 `--apply` 时截断的 history） | 1（`--apply` 时） | 0 / ok | 预览低估即回归 | `tests/test_state_and_checkpoints.py::StateAndCheckpointsTests.test_checkpoint_list_del_and_state_gc_preserves_memos_and_flows` | 通过（离线自动化） |
+| F09 | Edge 运行包更新预览/校验/切换与状态保留 | `edge-update --manifest <latest.json>` 预览与 `--apply` | 已有旧 release 与 state，运行包 SHA-256 与路径校验 | 预览不写；`--apply` 验 SHA-256、安全解压、切换 current.txt、保状态/清旧版；坏校验/越界包不破坏旧版 | 1（`--apply` 时） | 0 / ok | 校验失败保留旧 current；不跨版本改写状态 | `tests/test_edge_update.py::EdgeUpdateTests.test_apply_verifies_extracts_switches_and_preserves_state`、`tests/test_edge_update.py::EdgeUpdateTests.test_bad_checksum_and_missing_launcher_leave_installation_unchanged` | 通过（离线自动化） |
+
+## E · 外挂插件动作（`plugin.run`）
+
+| ID | 场景 | 输入 | 初始状态 | 预期 | 写入次数 | 退出码 / phase | 失败语义 / 五态 | 绑定测试 | 状态 |
+|---|---|---|---|---|---|---|---|---|---|
+| P01 | mutating 动作缺 `--apply` 前置拒绝，带 `--apply` 透传插件写态 | `plugin run demo.set-flag`（无/有 `--apply`）；插件返回 `write_state=verified`；另有返回缺省写态的 mutating 动作 | 动作标记 `mutating:true` | 无 `--apply` 时不进入 handler，`write_state=rejected`；带 `--apply` 成功时采用插件返回的 `verified`，未声明写态时为 `unknown` | 0 / 1 | 2 / parse；0 / ok | 前置拒绝为 `Rejected`；未声明写态不得自动声称 `Verified` | `tests/test_plugin_system.py::PluginSystemTests.test_mutating_action_requires_apply_and_reports_write_state` | 通过（离线自动化） |
+| P02 | Hub 插件发布默认预览、`--apply` 上传 | `plugin publish <dir>`（无/有 `--apply`），假 Hub 记录上传包 | 本地插件目录 | 预览不上传且为 `unchanged`；`--apply` 上传一次 ZIP，包 SHA-256 与本地打包一致，`write_state=verified` | 0 / 1 | 0 / ok | 预览为 `Unchanged`；仅成功回执后才声明远程 `Verified` | `tests/test_plugin_system.py::PluginSystemTests.test_market_pack_install_update_uninstall_with_fake_hub` | 通过（离线自动化） |
+| P03 | Hub 插件安装/更新原子替换与冲突预览 | `plugin install demo --apply`、同版本重复安装、不同版本无 `--replace`、`plugin update demo --apply` | 目标插件目录不存在/已有旧版本 | 预览不写；安装校验 SHA-256 后落盘；重复版本不重下；不同版本无 replace 返回冲突 `rejected`；update 原子替换并更新 `.installed.json` | 0 / 1 | 0 / ok；3 / conflict | 冲突为 `Rejected`；成功安装/更新为磁盘 `Verified` | `tests/test_plugin_system.py::PluginSystemTests.test_market_pack_install_update_uninstall_with_fake_hub` | 通过（离线自动化） |
+| P04 | 插件卸载预览与 `--apply` 删除 | `plugin uninstall demo`（无/有 `--apply`） | 已安装插件目录 | 预览保留目录且 `unchanged`；`--apply` 校验 manifest id 后删除并 `verified` | 0 / 1 | 0 / ok | 预览为 `Unchanged`；删除后独立确认目录不存在 | `tests/test_plugin_system.py::PluginSystemTests.test_market_pack_install_update_uninstall_with_fake_hub` | 通过（离线自动化） |
 
 ## 未验证边界
 
@@ -78,6 +92,9 @@
 | U04 | 管理员/提权路径：`cam nic-set`、`remote ssh-bootstrap`、`daemon install-autostart`、`upgrade` | 管理员令牌与现场机 |
 | U05 | 跨用户/跨机器的工程写锁真实竞争 | 两个真实用户会话或两台机器 |
 | U06 | `queued_persist` 在 `host stop` 后确实落盘 | 真机宿主 stop 流程 |
+| U07 | Edge 拆分安装器首次部署/升级运行包后的真实管理员启动、登录自启与宿主联动 | 管理员桌面会话、真实安装目录与现场运行时 |
+| U08 | 外挂插件执行真实防火墙规则修改、串口持续读取与 TCP 监听/收发 | 管理员令牌、真实 Windows 防火墙、串口与下位机/PLC |
+| U09 | Hub 插件市场部署后的真实浏览器上传/下载、Edge 独立窗口新开、外部原生窗口与远程机器插件同步 | 已部署 Hub、Windows 桌面 Edge/Tauri 窗口、现场机管理员会话 |
 
 ## 维护规则
 

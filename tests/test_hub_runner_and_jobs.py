@@ -6,6 +6,8 @@ import hashlib
 import io
 import json
 import re
+import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -845,6 +847,25 @@ def _build_project_with_plugin(cfg: RuntimeConfig, project_name: str, *, dll_byt
 
 
 class HubRunnerAndJobsTests(unittest.TestCase):
+    def test_step_cannot_consume_bridge_control_pipe(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            script = """
+import sys, threading
+from pathlib import Path
+from vision_cli.config import RuntimeConfig
+from vision_cli.hub_runner import _run_step
+root = Path(sys.argv[1])
+cfg = RuntimeConfig.load(bin_dir=root, project_dir=root, state_dir=root)
+rc, out, err, _ = _run_step(cfg, root, sys.executable,
+    ['-c', 'import sys; print(len(sys.stdin.buffer.read()))'],
+    timeout_seconds=5, cancel_event=threading.Event())
+print(rc, out.strip(), sys.stdin.readline().strip())
+"""
+            result = subprocess.run([sys.executable, "-c", script, root], input="pause\n",
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "0 0 pause")
+
     def test_targeted_deploy_and_remote_diagnose_with_ng_collage(self) -> None:
         srv, hub_state, base_url = _start_runner_stub_hub()
         try:
@@ -1150,6 +1171,66 @@ class HubRunnerAndJobsTests(unittest.TestCase):
                 self.assertEqual(run3.data["state"], "failed")
                 self.assertEqual(run3.data["error_code"], "HEALTH_CHECK_FAILED")
                 self.assertEqual(hub_dom.hub_envs(dev_cfg).data["environments"][0]["current_release_id"], rel1["id"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+    def test_machine_runner_targets_selected_local_instance(self) -> None:
+        srv, hub_state, base_url = _start_runner_stub_hub()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                cfg = _make_cfg(root, "machine")
+                child_bin = root / "second" / "bin"
+                child_project = child_bin / "Project"
+                child_state = cfg.state_dir / "instances" / ("b" * 32)
+                child_project.mkdir(parents=True)
+                child_state.mkdir(parents=True)
+                (cfg.state_dir / "ipc_client.json").write_text(json.dumps({
+                    "bin_dir": str(cfg.bin_dir), "project_dir": str(cfg.project_dir),
+                    "state_dir": str(cfg.state_dir), "locked_project": "Main",
+                    "instances": [{
+                        "id": "b" * 32, "name": "Second", "bin_dir": str(child_bin),
+                        "project_dir": str(child_project), "state_dir": str(child_state),
+                        "project": "SecondProject",
+                    }],
+                }), encoding="utf-8")
+                client = hc.HubClient(base_url, token=hub_state.user_token)
+                runner = client.create_runner(name="machine-runner", platform="windows-x64")
+                script = (
+                    "import os,sys;"
+                    "assert os.environ['VISION_INSTANCE_ID']==sys.argv[1];"
+                    "assert os.environ['VISION_BIN_DIR'].lower()==sys.argv[2].lower();"
+                    "print('instance-ok')"
+                )
+                pipe = {
+                    "version": 1, "platform": "windows-x64",
+                    "steps": [{
+                        "executable": sys.executable,
+                        "args": ["-c", script, "b" * 32, str(child_bin)],
+                        "timeout_seconds": 30,
+                    }],
+                    "instance": "b" * 32,
+                }
+                repo = client.create_repository(
+                    "11111111-1111-4111-8111-111111111111",
+                    slug="machine-repo", name="machine-repo",
+                )
+                rec = client.commit_changes(
+                    repo["id"], branch="refs/heads/main", expected_head_oid=None,
+                    message="add machine pipeline",
+                    changes=[{"op": "upsert", "path": ".hub/pipeline.json", "text": json.dumps(pipe)}],
+                )
+                job = client.create_job(repo["id"], commit_oid=rec[-1]["head_oid"])
+                res = hr.run_once(
+                    cfg, hc.HubClient(base_url, token=runner["access_token"]),
+                    default_instance="main",
+                )
+                self.assertTrue(res["claimed"], res)
+                self.assertEqual(res["job_id"], job["id"])
+                self.assertEqual(res["state"], "succeeded", res)
+                self.assertEqual(res["instance_id"], "b" * 32)
         finally:
             srv.shutdown()
             srv.server_close()

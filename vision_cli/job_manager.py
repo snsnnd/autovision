@@ -335,6 +335,7 @@ class JobManager:
         # take this lock, so slow fsyncs cannot starve status polling.
         self._write_lock = threading.RLock()
         self._heap: list[tuple[int, str, str]] = []
+        self._last_submit_epoch: float = 0.0
         self._enqueued: set[str] = set()
         self._controls: dict[str, JobControl] = {}
         self._running_id: str | None = None
@@ -522,7 +523,15 @@ class JobManager:
 
             rid = validate_request_id(rid)
         job_id = uuid.uuid4().hex
-        now = _utc_iso()
+        with self._cond:
+            submit_epoch = time.time()
+            # ``created_at`` is millisecond precision; guarantee monotonically
+            # increasing timestamps so same-millisecond submissions keep FIFO
+            # order instead of being tie-broken by random UUID.
+            if submit_epoch <= self._last_submit_epoch:
+                submit_epoch = self._last_submit_epoch + 0.001
+            self._last_submit_epoch = submit_epoch
+        now = _utc_iso(submit_epoch)
         job: dict[str, Any] = {
             "job_id": job_id,
             "request_id": rid,

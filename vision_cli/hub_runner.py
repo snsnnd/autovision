@@ -5,19 +5,31 @@ from __future__ import annotations
 import io
 import json
 import os
+import platform
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from . import __version__
+from . import machine_instances
 from .config import HARNESS_ROOT, RuntimeConfig
 from .errors import CliError, ConflictError, RuntimeFailure, UsageError, ValidationError
-from .hub_client import MAX_ATTACHMENT_BYTES, HubClient, load_runner_settings
+from .hub_client import (
+    MAX_ATTACHMENT_BYTES,
+    HubClient,
+    RunnerSettings,
+    hub_runner_config_path,
+    load_runner_settings,
+    save_runner_settings,
+)
 
 _LOG_CHUNK_BYTES = 60 * 1024
 _MAX_OUTPUT_CAPTURE_BYTES = 256 * 1024
@@ -250,6 +262,21 @@ def _terminate_proc_tree(proc: subprocess.Popen[bytes]) -> None:
             pass
 
 
+def _expand_instance(text: str, instance: Mapping[str, Any] | None) -> str:
+    if not instance:
+        return text
+    values = {
+        "${INSTANCE_ID}": str(instance.get("id") or ""),
+        "${INSTANCE_NAME}": str(instance.get("name") or ""),
+        "${INSTANCE_BIN_DIR}": str(instance.get("bin_dir") or ""),
+        "${INSTANCE_PROJECT_DIR}": str(instance.get("project_dir") or ""),
+        "${INSTANCE_STATE_DIR}": str(instance.get("state_dir") or ""),
+    }
+    for token, value in values.items():
+        text = text.replace(token, value)
+    return text
+
+
 def _run_step(
     cfg: RuntimeConfig,
     workspace: Path,
@@ -258,12 +285,21 @@ def _run_step(
     *,
     timeout_seconds: int,
     cancel_event: threading.Event,
+    instance: Mapping[str, Any] | None = None,
 ) -> tuple[int, str, str, bool]:
+    executable = _expand_instance(executable, instance)
+    args = [_expand_instance(str(x), instance) for x in args]
     argv = _resolve_step_argv(executable, args)
     env = dict(os.environ)
     env["VISION_BIN_DIR"] = str(cfg.bin_dir)
     env["VISION_PROJECT_DIR"] = str(cfg.project_dir)
     env["VISION_STATE_DIR"] = str(cfg.state_dir)
+    if instance:
+        env["VISION_INSTANCE_ID"] = str(instance.get("id") or "main")
+        env["VISION_INSTANCE_NAME"] = str(instance.get("name") or "")
+        env["VISION_INSTANCE_BIN_DIR"] = str(instance.get("bin_dir") or cfg.bin_dir)
+        env["VISION_INSTANCE_PROJECT_DIR"] = str(instance.get("project_dir") or cfg.project_dir)
+        env["VISION_INSTANCE_STATE_DIR"] = str(instance.get("state_dir") or cfg.state_dir)
     env.setdefault("VCLI_NO_AUTO_DAEMON", "1")
     if not getattr(sys, "frozen", False):
         existing_pp = env.get("PYTHONPATH", "")
@@ -273,6 +309,9 @@ def _run_step(
     popen_kwargs: dict[str, Any] = {
         "cwd": str(workspace),
         "env": env,
+        # The desktop bridge owns stdin for its lifetime/control channel.
+        # A Windows child can block during startup on that busy pipe.
+        "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
     }
@@ -336,6 +375,71 @@ def _run_step(
     return rc, out_text, err_text, canceled or cancel_event.is_set()
 
 
+def _job_instance_selector(
+    claimed: Mapping[str, Any],
+    pipeline: Mapping[str, Any],
+    default_instance: str = "main",
+) -> str:
+    for source in (claimed, pipeline):
+        for key in ("instance_id", "target_instance", "instance"):
+            value = source.get(key)
+            if isinstance(value, str) and value.strip() and value.strip().casefold() != "auto":
+                return value.strip()
+    return str(default_instance or "main").strip() or "main"
+
+
+def _pipeline_project_name(pipeline: Mapping[str, Any]) -> str:
+    """Best-effort project hint from standard Hub deploy/diagnose/validate argv."""
+    raw = pipeline.get("project")
+    if isinstance(raw, str) and raw.strip():
+        return Path(raw.replace("\\", "/")).stem
+    for step in pipeline.get("steps") or []:
+        if not isinstance(step, Mapping):
+            continue
+        args = [str(x) for x in (step.get("args") or [])]
+        if "--as" in args:
+            idx = args.index("--as")
+            if idx + 1 < len(args):
+                return Path(args[idx + 1].replace("\\", "/")).stem
+        if "field-diagnose" in args:
+            idx = args.index("field-diagnose")
+            for token in args[idx + 1:]:
+                if not token.startswith("-"):
+                    return Path(token.replace("\\", "/")).stem
+        if "validate" in args and ("project" in args or any(x.endswith(".xml") for x in args)):
+            idx = args.index("validate")
+            for token in args[idx + 1:]:
+                if not token.startswith("-"):
+                    return Path(token.replace("\\", "/")).stem
+    return ""
+
+
+def _resolve_job_instance(
+    cfg: RuntimeConfig,
+    claimed: Mapping[str, Any],
+    pipeline: Mapping[str, Any],
+    default_instance: str = "main",
+) -> dict[str, Any]:
+    explicit = any(
+        isinstance(source.get(key), str) and source.get(key).strip()
+        and source.get(key).strip().casefold() != "auto"
+        for source in (claimed, pipeline) for key in ("instance_id", "target_instance", "instance")
+    )
+    if explicit:
+        return machine_instances.resolve_instance(cfg, _job_instance_selector(claimed, pipeline, default_instance))
+    project = _pipeline_project_name(pipeline)
+    if project:
+        matches = [r for r in machine_instances.list_instances(cfg)
+                   if r["project"] and Path(r["project"].replace("\\", "/")).stem.casefold() == project.casefold()]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            default_record = machine_instances.resolve_instance(cfg, default_instance)
+            if any(r["id"] == default_record["id"] for r in matches):
+                return default_record
+    return machine_instances.resolve_instance(cfg, default_instance)
+
+
 def run_once(
     cfg: RuntimeConfig,
     client: HubClient,
@@ -343,6 +447,7 @@ def run_once(
     work_root: Path | None = None,
     heartbeat_seconds: float = 15.0,
     keep_workspace: bool = False,
+    default_instance: str = "main",
 ) -> dict[str, Any]:
     """Attempt to claim and execute a single Hub Job using the `/api/v1/runner/*` protocol."""
     claimed = client.claim_job()
@@ -374,12 +479,21 @@ def run_once(
     error_code = ""
     error_message = ""
     uploaded_artifacts: list[dict[str, Any]] = []
+    target_instance: dict[str, Any] | None = None
+    target_cfg = cfg
+    instance_id = "main"
+    instance_name = ""
 
     try:
         tar_bytes = client.download_attempt_source(attempt_id)
         _safe_extract_tar(tar_bytes, workspace)
         client.start_attempt(attempt_id, fencing_token=fencing)
+        target_instance = _resolve_job_instance(cfg, claimed, pipeline, default_instance)
+        target_cfg = target_instance["cfg"]
+        instance_id = str(target_instance["id"])
+        instance_name = str(target_instance["name"])
         logs.write("system", f"vcli-hub-runner started attempt {attempt_id} (job={job_id})\n")
+        logs.write("system", f"machine target instance: {instance_id} ({instance_name}) bin={target_cfg.bin_dir}\n")
 
         heartbeat = _HeartbeatThread(
             client,
@@ -401,12 +515,13 @@ def run_once(
             logs.write("system", f"step {idx}: {exe} {' '.join(args)}\n")
             try:
                 rc, out_txt, err_txt, was_canceled = _run_step(
-                    cfg,
+                    target_cfg,
                     workspace,
                     exe,
                     args,
                     timeout_seconds=timeout_s,
                     cancel_event=cancel_event,
+                    instance=target_instance,
                 )
             except CliError as exc:
                 state = "canceled" if cancel_event.is_set() else "failed"
@@ -449,12 +564,13 @@ def run_once(
                 logs.write("system", f"health check: {hc_exe} {' '.join(hc_args)}\n")
                 try:
                     rc, out_txt, err_txt, was_canceled = _run_step(
-                        cfg,
+                        target_cfg,
                         workspace,
                         hc_exe,
                         hc_args,
                         timeout_seconds=hc_timeout,
                         cancel_event=cancel_event,
+                        instance=target_instance,
                     )
                 except CliError as exc:
                     state = "canceled" if cancel_event.is_set() else "failed"
@@ -515,7 +631,8 @@ def run_once(
     except Exception as exc:
         if state == "succeeded":
             state = "canceled" if cancel_event.is_set() else "failed"
-            error_code = getattr(exc, "code", None) or "RUNNER_ERROR"
+            error_code = getattr(exc, "code", None) or "INSTANCE_NOT_FOUND" if isinstance(exc, UsageError) else (
+                getattr(exc, "code", None) or "RUNNER_ERROR")
             error_message = str(exc)
     finally:
         if heartbeat is not None:
@@ -571,6 +688,8 @@ def run_once(
         "idle": False,
         "job_id": job_id,
         "attempt_id": attempt_id,
+        "instance_id": instance_id,
+        "instance_name": instance_name,
         "repository_id": claimed.get("repository_id"),
         "commit_oid": claimed.get("commit_oid"),
         "pipeline_path": claimed.get("pipeline_path"),
@@ -583,11 +702,106 @@ def run_once(
     }
 
 
+def build_runner_report(cfg: RuntimeConfig, *, client_version: str = "") -> dict[str, Any]:
+    """Bounded, non-secret device report accepted by ``POST /api/v1/runner/report``."""
+    projects: list[dict[str, Any]] = []
+    if cfg.project_dir.is_dir():
+        for path in sorted(cfg.project_dir.glob("*.xml"))[:200]:
+            try:
+                projects.append({"name": path.stem, "size": path.stat().st_size})
+            except OSError:
+                continue
+    sshd: dict[str, Any] = {"present": False}
+    if os.name == "nt":
+        sshd["present"] = (Path(os.environ.get("SystemRoot", r"C:\Windows"))
+                           / "System32" / "OpenSSH" / "sshd.exe").is_file()
+    elevated: bool | None = None
+    if os.name == "nt":
+        try:
+            import ctypes
+            elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            elevated = False
+    instances = machine_instances.report_instances(cfg)
+    environment = {
+        "client_type": "autovision-edge" if "autovision" in client_version.lower() else "vision-cli",
+        "machine_scope": "machine",
+        "default_instance": "main",
+        "instances": instances,
+        "bin_dir": str(cfg.bin_dir),
+        "project_dir": str(cfg.project_dir),
+        "mvp_installed": cfg.exe_path.is_file(),
+        "project_dir_exists": cfg.project_dir.is_dir(),
+        "project_count": len(projects),
+        "sshd_present": bool(sshd.get("present")),
+        "client_elevated": elevated,
+    }
+    plugin_rows: list[dict[str, Any]] = []
+    try:
+        from . import plugins as plugins_mod
+        inventory = plugins_mod.plugin_inventory(cfg)
+        plugin_rows = list(inventory.get("plugins") or [])[:200]
+        environment["plugin_errors"] = len(inventory.get("errors") or [])
+    except Exception:
+        environment["plugin_errors"] = 0
+    return {
+        "client_version": (client_version or f"vcli {__version__}")[:128],
+        "hostname": socket.gethostname()[:255],
+        "os": platform.platform()[:128],
+        "arch": (platform.machine() or "unknown")[:128],
+        "environment": environment,
+        "projects": projects,
+        "plugins": plugin_rows,
+    }
+
+
+def _ensure_local_device_id(
+    cfg: RuntimeConfig,
+    settings: RunnerSettings,
+    explicit: str | None,
+) -> str:
+    if explicit:
+        return explicit.strip()
+    if settings.device_id:
+        return settings.device_id
+    device_id = str(uuid.uuid4())
+    # Preserve the token already on disk; an explicit --runner-token override
+    # must not be persisted as a side effect of creating a device identity.
+    stored_token = None
+    path = hub_runner_config_path(cfg)
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+            stored_token = raw.get("token") if isinstance(raw, dict) else None
+        except (OSError, ValueError):
+            stored_token = None
+    save_runner_settings(
+        cfg,
+        RunnerSettings(
+            server_url=settings.server_url,
+            runner_id=settings.runner_id,
+            name=settings.name,
+            token=stored_token,
+            platform=settings.platform,
+            labels=settings.labels,
+            device_id=device_id,
+        ),
+    )
+    return device_id
+
+
+def _is_unsupported(exc: CliError) -> bool:
+    return (getattr(exc, "code", "") in ("HUB_HTTP_404", "HUB_HTTP_405", "HUB_NOT_FOUND")
+            or (getattr(exc, "details", None) or {}).get("http_status") in (404, 405))
+
+
 def run_loop(
     cfg: RuntimeConfig,
     *,
     server: str | None = None,
     runner_token: str | None = None,
+    runner_device_id: str | None = None,
+    client_version: str = "",
     once: bool = False,
     poll_seconds: float = 2.0,
     heartbeat_seconds: float = 15.0,
@@ -596,6 +810,8 @@ def run_loop(
     keep_workspace: bool = False,
     stop_event: threading.Event | None = None,
     on_job_done: Callable[[dict[str, Any]], None] | None = None,
+    on_state: Callable[[dict[str, Any]], None] | None = None,
+    default_instance: str = "main",
 ) -> dict[str, Any]:
     """Run the Option A Hub Runner either for one poll (`once=True`) or continuously."""
     settings = load_runner_settings(cfg, server_override=server, token_override=runner_token)
@@ -603,8 +819,14 @@ def run_loop(
         raise UsageError("尚未配置 Hub 服务地址，请先传 --server 或运行 `hub auth` / `hub runner-register`")
     if not settings.token:
         raise UsageError("尚未配置 Runner 令牌，请运行 `hub runner-register --save --apply` 或传 --runner-token / HUB_RUNNER_TOKEN")
+    device_id = _ensure_local_device_id(cfg, settings, runner_device_id)
 
-    client = HubClient(settings.server_url, token=settings.token, timeout=60.0)
+    client = HubClient(
+        settings.server_url,
+        token=settings.token,
+        timeout=60.0,
+        runner_device_id=device_id,
+    )
     if once:
         res = run_once(
             cfg,
@@ -621,9 +843,110 @@ def run_loop(
             **res,
         }
 
+    poll_delay = max(0.2, float(poll_seconds))
+    sync_supported = all(callable(getattr(client, name, None))
+                         for name in ("get_runner_me", "get_runner_config", "report_runner"))
+    from . import ssh_relay
+    relay_tunnel = ssh_relay.RelayTunnel(settings.server_url, settings.token, device_id)
+    relay_tunnel.start()
+    try:
+        return _run_loop_body(
+            cfg, client, settings, device_id, client_version=client_version,
+            work_root=work_root, keep_workspace=keep_workspace,
+            stop_event=stop_event, on_job_done=on_job_done, on_state=on_state,
+            default_instance=default_instance, poll_seconds=poll_seconds,
+            heartbeat_seconds=heartbeat_seconds, max_jobs=max_jobs,
+            sync_supported=sync_supported, poll_delay=poll_delay,
+        )
+    finally:
+        relay_tunnel.stop()
+
+
+def _run_loop_body(
+    cfg: RuntimeConfig,
+    client: HubClient,
+    settings: RunnerSettings,
+    device_id: str,
+    *,
+    client_version: str,
+    work_root: Path | None,
+    keep_workspace: bool,
+    stop_event: threading.Event | None,
+    on_job_done: Callable[[dict[str, Any]], None] | None,
+    on_state: Callable[[dict[str, Any]], None] | None,
+    default_instance: str,
+    poll_seconds: float,
+    heartbeat_seconds: float,
+    max_jobs: int | None,
+    sync_supported: bool,
+    poll_delay: float,
+) -> dict[str, Any]:
     executed: list[dict[str, Any]] = []
     polls = 0
+    report_interval = 60.0
+    last_sync = 0.0
+    last_report = 0.0
+    last_version: int | None = None
+    server_status = "ready"
+
+    def _wait(delay: float) -> bool:
+        if stop_event is not None:
+            return stop_event.wait(max(0.2, delay))
+        time.sleep(max(0.2, delay))
+        return False
+
+    def _emit_state(**extra: Any) -> None:
+        if on_state is not None:
+            try:
+                on_state(extra)
+            except Exception:
+                pass
+
     while stop_event is None or not stop_event.is_set():
+        now = time.monotonic()
+        if sync_supported and (last_sync == 0.0 or now - last_sync >= 15.0):
+            try:
+                runner = client.get_runner_me()
+                server_cfg = client.get_runner_config()
+            except CliError as exc:
+                if _is_unsupported(exc):
+                    sync_supported = False
+                elif getattr(exc, "retryable", False):
+                    pass
+                else:
+                    raise
+            else:
+                last_sync = now
+                server_status = str(server_cfg.get("status") or runner.get("status") or "ready")
+                try:
+                    poll_delay = max(1.0, float(server_cfg.get("poll_seconds") or poll_delay))
+                    report_interval = max(5.0, float(server_cfg.get("report_interval_seconds") or report_interval))
+                except (TypeError, ValueError):
+                    pass
+                version = server_cfg.get("config_version")
+                if version != last_version:
+                    last_version = version
+                    _emit_state(runner=runner, config=server_cfg)
+        if sync_supported and (last_report == 0.0 or now - last_report >= report_interval):
+            try:
+                runner_after = client.report_runner(**build_runner_report(cfg, client_version=client_version))
+            except CliError as exc:
+                if _is_unsupported(exc):
+                    sync_supported = False
+                elif getattr(exc, "retryable", False):
+                    pass
+                else:
+                    raise
+            else:
+                last_report = now
+                _emit_state(runner=runner_after)
+        if server_status == "draining":
+            polls += 1
+            if max_jobs is not None and len(executed) >= max_jobs:
+                break
+            if _wait(poll_delay):
+                break
+            continue
         polls += 1
         try:
             res = run_once(
@@ -632,6 +955,7 @@ def run_loop(
                 work_root=work_root,
                 heartbeat_seconds=heartbeat_seconds,
                 keep_workspace=keep_workspace,
+                default_instance=default_instance,
             )
         except CliError as exc:
             # A claim/transport outage must not kill the poll loop; skip this tick
@@ -653,15 +977,13 @@ def run_loop(
             continue
         if max_jobs is not None and len(executed) >= max_jobs:
             break
-        if stop_event is not None:
-            if stop_event.wait(max(0.2, float(poll_seconds))):
-                break
-        else:
-            time.sleep(max(0.2, float(poll_seconds)))
+        if _wait(poll_delay):
+            break
 
     return {
         "mode": "loop",
         "runner": settings.public_summary(),
+        "device_id": device_id,
         "polls": polls,
         "executed_count": len(executed),
         "executed": executed,

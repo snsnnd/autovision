@@ -78,7 +78,7 @@ class LiveTuneSearchTests(unittest.TestCase):
 
         def fake_attr_checkpoint(cfg, targets, **kwargs):
             return CommandResult(
-                data={"checkpoint_id": "cp1", "count": 3, "targets": list(targets)}
+                data={"checkpoint_id": "cp1", "attrs": dict.fromkeys(targets, "80")}
             )
 
         def fake_attr_set(cfg, pairs, **kwargs):

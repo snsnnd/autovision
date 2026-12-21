@@ -40,9 +40,18 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser, c
     p = daemon_sub.add_parser("exec", parents=[common], help="通过已运行的常驻 daemon 进程内执行子命令")
     p.add_argument("--timeout", type=float, default=60.0)
     p.add_argument("cmd", nargs=argparse.REMAINDER, help="要转发执行的 CLI 参数（如 project list）")
-    p.set_defaults(op="daemon.exec", handler=lambda a: daemon_dom.daemon_exec(
-        ctx.cfg(a), a.cmd, timeout=a.timeout
-    ))
+    def _exec(a: argparse.Namespace):
+        cfg = ctx.cfg(a)
+        cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+        # Only forward explicit client overrides. Absent paths belong to the
+        # server, and flags on the inner command still have final precedence.
+        paths = []
+        for key in ("bin_dir", "project_dir", "state_dir"):
+            if getattr(a, key, None):
+                paths.extend(["--" + key.replace("_", "-"), str(getattr(cfg, key))])
+        return daemon_dom.daemon_exec(cfg, paths + cmd if cmd else [], timeout=a.timeout)
+
+    p.set_defaults(op="daemon.exec", handler=_exec)
 
     p = daemon_sub.add_parser("install-autostart", parents=[common], help="注册 Windows 开机最高权限自启计划任务（默认预览，加 --apply 生效）")
     p.add_argument("--task-name", dest="task_name", default="VisionCliDaemon")

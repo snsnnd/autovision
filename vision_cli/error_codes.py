@@ -71,6 +71,8 @@ ERROR_CODES: dict[str, ErrorCode] = _table((
     _c("ARTIFACT_TOO_LARGE", "validation", "caller", False, False, "制品超过大小上限"),
 
     # Native bridge (canonical uppercase forms; lowercase ones are legacy).
+    _c("BRIDGE_CAPABILITY_UNAVAILABLE", "runtime", "environment", False, True, "当前原生桥不支持请求的能力"),
+    _c("GBK_ENCODING_ERROR", "runtime", "caller", False, True, "原生桥参数无法无损转换为 GBK"),
     _c("BRIDGE_CRASHED", "runtime", "host", True, True, "原生桥进程异常退出"),
     _c("BRIDGE_INVALID_JSON", "runtime", "host", True, True, "原生桥返回非法 JSON"),
     _c("BRIDGE_NOT_FOUND", "runtime", "environment", True, True, "找不到原生桥（可能尚未生成）"),
@@ -136,9 +138,13 @@ ERROR_CODES: dict[str, ErrorCode] = _table((
     # Upgrade / workspace.
     _c("UPGRADE_SPAWN_FAILED", "runtime", "environment", False, True, "升级进程启动失败"),
     _c("UPGRADE_TIMEOUT", "runtime", "environment", True, True, "升级等待超时"),
+    _c("EDGE_UPDATE_MANIFEST_FAILED", "runtime", "network", True, True, "Edge 更新清单读取失败"),
+    _c("EDGE_UPDATE_SHA256_MISMATCH", "validation", "caller", False, False, "Edge 运行包校验失败"),
+    _c("EDGE_UPDATE_SWITCH_FAILED", "runtime", "environment", False, False, "Edge 版本切换或读回失败"),
     _c("WORKSPACE_INVALID", "validation", "project", False, False, "工作区结构非法"),
     _c("WORKSPACE_PROBE_FAILED", "runtime", "project", False, True, "工作区探测失败"),
     _c("WORKSPACE_PROTECTED_ROOT", "validation", "caller", False, False, "目标指向受保护目录"),
+    _c("PLUGIN_ALREADY_INSTALLED", "conflict", "caller", False, True, "插件已安装不同版本，需要使用 update 或 --replace"),
 
     # Hub: transport and integrity.
     _c("HUB_ATTACHMENT_TOO_LARGE", "validation", "remote", False, False, "Hub 附件超过上限"),
@@ -156,6 +162,8 @@ ERROR_CODES: dict[str, ErrorCode] = _table((
     _c("HUB_RUNTIME_CHUNK_DUPLICATE", "validation", "remote", False, False, "运行时分块序号重复"),
     _c("HUB_RUNTIME_CHUNK_SIZE_MISMATCH", "validation", "remote", True, True, "运行时分块大小不一致"),
     _c("HUB_RUNTIME_CHUNK_SOURCE_TRUNCATED", "runtime", "remote", True, True, "运行时源文件提前结束"),
+    _c("HUB_RUNTIME_PACK_MISSING", "validation", "remote", True, True, "运行时 pack 附件缺失"),
+    _c("HUB_RUNTIME_PACK_SIZE_MISMATCH", "validation", "remote", True, True, "运行时 pack 大小不一致"),
     _c("HUB_SSH_GRANT_FAILED", "runtime", "environment", False, True, "Hub SSH 授权失败"),
     _c("HUB_SSH_NOT_CONFIGURED", "usage", "environment", False, True, "Hub SSH 未配置"),
     _c("HUB_TOO_MANY_ARTIFACTS", "validation", "remote", False, False, "制品数量超过上限"),

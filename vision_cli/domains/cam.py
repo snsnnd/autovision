@@ -43,6 +43,7 @@ def list_nics() -> list[dict[str, Any]]:
     if sys.platform != "win32":
         return []
     ps_cmd = (
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
         "Get-NetIPAddress -AddressFamily IPv4 | "
         "Select-Object InterfaceAlias,InterfaceIndex,IPAddress,PrefixLength,PrefixOrigin | "
         "ConvertTo-Json -Compress"

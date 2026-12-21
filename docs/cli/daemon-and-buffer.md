@@ -2,6 +2,16 @@
 
 本文档说明 `vision_cli` 的三项常驻化与旁路融合能力，面向“产线持续运行、后台旁路/低频抽样留图、Agent 异步分析与隔离回放”的完整工作流。
 
+Edge 的 `poll`、`counter` 自动使用实例所属 WebApi（先验证组件、工程和工作状态读取），不可用时仅尝试该宿主监听的 Native 18066。启动 Native 前先读取 `mvp_bridge.exe` 的 PE 导入与当前内核 `MVP_BaseLib.dll` 导出，确认缺少入口时直接跳过 Native、不启动进程；WebApi 可用时不报错。旧组配置的 `transport` 被忽略；`/v1/edge-monitor` 的 `stats[组ID].transport` 仍记录实际通道。`poll` 的 `interval_ms` 和 `p95_ms` 是最近最多 500 个有效采样间隔的平均值和第 95 百分位（毫秒），约每半秒更新，样本不足或重连时可缺省。它们是采集周期，不是图像帧率。
+
+Edge 的主实例沿用旧配置；在本机设置添加其他 MVPlatform 目录后，每个实例使用独立状态目录、采集 Daemon、哨兵和历史。切换视图不停止其他实例。设备 Runner 仍绑定主实例。运行总览的检测器快照优先读 WebApi，缺图或接口不可用时仅在桥接器与当前内核兼容时尝试同实例 Native，并校验工程；桥接不兼容时保持 WebApi 模式并返回无图像提示，历史图仍读取已有文件。检查点回滚按当前实例重新发现地址，不复用旧端口或跨通道重试写入。通用 CLI 的 transport 约定独立于 Edge。
+
+1 ms 单指标 Native 轮询在 `session-open` 返回 `capabilities.sample_burst=true` 时使用原生 `sample.burst`（`key` 为组件.属性，`samples` 为 `[Unix微秒, 值或null]` 数组），由工作进程在读取时打时间戳；旧桥接程序使用逐次 `get`。WebApi 仍合并读取每条的工程、状态和指标，短周期按绝对时间调度。目标间隔不保证实时截止期。
+
+Native 定时属性组（目标周期 ≤10 ms）以短批次校验工程名和运行状态：每批最多 24 条、目标窗口 32 ms，批末校验通过才整批入库；连续批次可在 5 ms 内复用上一批末尾的校验。请求阻塞可能延长实际窗口。切换工程、停机或读取异常导致校验失败时丢弃本批；仅在批内切换又恢复的情况可能无法识别。显式采集工程名或状态、同步计数器、低频及 HTTP 采集仍逐次校验。首个目标周期 ≤4 ms 且至少三个指标的定时属性组可用三个 Native 常驻连接并读，连接受限时丢弃本批，下一次改用单连接。并行属性不保证同帧。
+
+`daemon exec` 的 `--bin-dir`、`--project-dir`、`--state-dir` 逐项按「子命令显式参数 → 外层显式参数 → daemon 启动时绑定目录」解析。RPC 未指定的目录继承服务端配置，避免提权后重新读取默认目录。切换工程根时用 `project info` 的 `path` 核对目标。
+
 实现模块：
 
 - `vision_cli/buffer_store.py` (`RingBufferStore`, `ConnectOnlyCollector`)

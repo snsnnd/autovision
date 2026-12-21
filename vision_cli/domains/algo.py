@@ -872,7 +872,7 @@ def _numeric_value(raw: Any) -> float | None:
         number = float(raw)
     else:
         try:
-            number = float(str(raw).strip())
+            number = float(str(raw).strip().removesuffix(";"))
         except (TypeError, ValueError):
             return None
     return number if math.isfinite(number) else None

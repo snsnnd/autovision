@@ -73,7 +73,8 @@ class LiveTuneTests(unittest.TestCase):
             })
 
         def fake_attr_checkpoint(cfg, targets, **kwargs):
-            return CommandResult(data={"checkpoint_id": "cp1", "count": 3, "targets": list(targets)})
+            state["checkpoint_targets"] = list(targets)
+            return CommandResult(data={"checkpoint_id": "cp1", "attrs": dict.fromkeys(targets, "80")})
 
         def fake_attr_set(cfg, pairs, **kwargs):
             state["set_calls"].append(list(pairs))
@@ -175,8 +176,20 @@ class LiveTuneTests(unittest.TestCase):
         self.assertEqual(details["actual_stem"], "other")
         self.assertEqual(details["expected_stem"], "demo")
 
+    def test_missing_checkpoint_parameter_blocks_first_write(self) -> None:
+        patchers, state = self._runtime_mocks()
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with mock.patch.object(tuning_live.rt_dom, "attr_checkpoint", return_value=CommandResult(
+            data={"checkpoint_id": "partial", "attrs": {f"{COMPONENT}.二值化下限值": "80"}}
+        )):
+            with self.assertRaisesRegex(ValidationError, "未完整覆盖"):
+                self._call(space={"二值化下限值": ["80"], "二值化上限值": ["200"]})
+        self.assertEqual(state["set_calls"], [])
+
     def test_candidate_loop_sets_samples_scores_and_selects_best(self) -> None:
-        patchers, _state = self._runtime_mocks(count_by_lower={"80": "5", "100": "2"})
+        patchers, _state = self._runtime_mocks(count_by_lower={"80": "5;", "100": "2;"})
         with mock.patch.object(tuning_live.algo_dom, "_resolve_component_tune_context", return_value=dict(self.context)):
             for patcher in patchers[1:]:
                 patcher.start()
@@ -199,6 +212,7 @@ class LiveTuneTests(unittest.TestCase):
         self.assertTrue(data["restored"]["ok"])
         # Default restores the pre-candidate checkpoint.
         self.assertIn("cp1", _state["rollback_calls"])
+        self.assertEqual(_state["checkpoint_targets"], [f"{COMPONENT}.二值化下限值"])
 
     def test_default_restores_checkpoint_and_apply_best_does_not(self) -> None:
         patchers, state = self._runtime_mocks(count_by_lower={"80": "5", "100": "2"})

@@ -34,6 +34,8 @@
 | `effect_tier="applied_to_host_runtime"`、`persisted_to_xml=false` | 宿主内存 | `Verified`（仅运行时） | `vision_cli/domains/runtime.py -> attr_set()`；`host_client.set_attributes_verified()` | 部分：运行时已读回确认，但**磁盘作用域未变**，当前单个 tier 值无法同时表达两个作用域 |
 | `effect_tier="applied_to_host_runtime_queued_persist"`、`persist_queued=true` | 运行时 + 磁盘 | 运行时 `Verified` / 磁盘 `Unchanged`（待落盘） | `vision_cli/domains/runtime.py -> attr_set()`、`vision_cli/persist_store.py` | 部分：`host stop` 后是否真的落盘不在本次回执内 → 该作用域实际是 `Unknown` |
 | `effect_tier="applied_to_hub"` / `"applied_to_hub_noop"` | 远端 | `Verified` / `Unchanged` | `vision_cli/domains/hub.py`、`hub_bundle.py` | 部分：依赖远端回执，未做独立远端读回 |
+| 外挂插件动作 `plugin.run` | 动态（系统/设备/本地状态由插件声明） | 只读动作 `Unchanged`；mutating 动作默认 `Unknown`，仅插件返回有效 `write_state` 时采用（应有独立读回证据） | `vision_cli/plugins.py -> run_action()`、`_normalize_action_result()` | 已实现：mutating 缺 `--apply` 前置拒绝；插件未声明写态不冒充 `Verified` |
+| 插件市场 `plugin.publish` / `install` / `update` / `uninstall` | Hub / 本地插件目录 | 预览 `Unchanged`；发布成功按 Hub 回执 `Verified`；安装/更新/卸载按本地校验后的目录结果 `Verified`/`Unchanged` | `vision_cli/domains/plugin.py`、`vision_cli/plugin_market.py` | 已实现：安装先验 SHA-256 与 manifest，冲突前置拒绝，`.installed.json` 记录来源 |
 | `effect_tier="persisted"` | 本地状态区 | `Verified`（本地状态） | `vision_cli/domains/buffer.py`、`baseline_store.py` 相关调用 | 部分：部分路径未做哈希/读回复检 |
 | `effect_tier="noop"` | 目标 | `Unchanged` | `vision_cli/domains/buffer.py -> buffer_prune()` 等 | 已实现 |
 | `effect_tier="read"` / `"read_only"` / `"none"` | 无 | `Unchanged`（从未尝试写入） | `vision_cli/domains/buffer.py`、`domains/flow.py`、`change_sentinel.py` | 已实现 |

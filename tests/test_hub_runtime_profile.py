@@ -19,6 +19,7 @@ class FakeHub:
         self.attachments: dict[str, bytes] = {}
         self.manifest: dict | None = None
         self.upload_calls: list[dict] = []
+        self.download_calls: list[str] = []
         self.commit_calls: list[dict] = []
         self.ref_oid: str | None = "head-1"
         self._commit_seq = 0
@@ -68,6 +69,7 @@ class FakeHub:
         return [{"head_oid": self.ref_oid, "commit_oid": f"commit-{self._commit_seq}"}]
 
     def download_attachment_bytes(self, attachment_id, *, expected_sha256=None):
+        self.download_calls.append(attachment_id)
         raw = self.attachments[attachment_id]
         if expected_sha256 and hashlib.sha256(raw).hexdigest().lower() != expected_sha256.lower():
             raise ValidationError("attachment hash mismatch")
@@ -486,6 +488,186 @@ class RuntimeChunkingTests(unittest.TestCase):
             pulled = hb.pull_runtime_from_hub(hub, "runtime", target_dir=target, apply=True)
             self.assertTrue(pulled["applied"])
             self.assertEqual(payload, (target / "legacy.dll").read_bytes())
+
+
+class RuntimePackAndResumeTests(unittest.TestCase):
+    def test_many_small_files_pack_into_one_upload_and_pull_skips_existing(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "runtime"
+            root.mkdir()
+            payloads = {}
+            for index in range(12):
+                rel = f"f{index:02d}.dll"
+                data = (f"payload-{index}-".encode("utf-8") * (index + 1))
+                _write(root, rel, data)
+                payloads[rel] = data
+            hub = FakeHub()
+            published = hb.publish_runtime_to_hub(
+                hub, root, repo_ref="runtime", profile="full", apply=True
+            )
+            self.assertEqual(3, published["schema_version"])
+            self.assertEqual(1, len(hub.upload_calls))
+            self.assertTrue(hub.upload_calls[0]["display_name"].startswith("runtime/packs/"))
+            self.assertEqual(1, published["upload_summary"]["uploaded_packs"])
+            self.assertEqual(12, published["upload_summary"]["packed_files"])
+            self.assertEqual(12, published["upload_summary"]["uploaded_files"])
+            self.assertEqual(1, published["upload_summary"]["transfer_requests"])
+            manifest = hub.manifest
+            self.assertEqual(3, manifest["schema_version"])
+            self.assertEqual(1, len(manifest["packs"]))
+            entries = {item["path"]: item for item in manifest["files"]}
+            self.assertEqual(set(payloads), set(entries))
+            offsets = []
+            for rel, item in entries.items():
+                self.assertIn("pack_id", item)
+                self.assertNotIn("attachment_id", item)
+                offsets.append(item["pack_offset"])
+            pack_meta = next(iter(manifest["packs"].values()))
+            self.assertEqual(sum(len(data) for data in payloads.values()), pack_meta["size"])
+            self.assertEqual(sorted(offsets), sorted(set(offsets)))
+
+            again = hb.publish_runtime_to_hub(
+                hub, root, repo_ref="runtime", profile="full", apply=True
+            )
+            self.assertFalse(again["changed"])
+            self.assertEqual(3, again["schema_version"])
+            self.assertEqual(1, len(hub.upload_calls))
+            self.assertEqual(1, len(hub.commit_calls))
+
+            target = Path(td) / "target"
+            pulled = hb.pull_runtime_from_hub(hub, "runtime", target_dir=target, apply=True)
+            self.assertTrue(pulled["applied"])
+            self.assertEqual(12, pulled["download_summary"]["downloaded_files"])
+            self.assertEqual(1, pulled["download_summary"]["downloaded_packs"])
+            self.assertEqual(1, len(hub.download_calls))
+            for rel, data in payloads.items():
+                self.assertEqual(data, (target / rel).read_bytes())
+
+            before = len(hub.download_calls)
+            cached = hb.pull_runtime_from_hub(hub, "runtime", target_dir=target, apply=True)
+            self.assertEqual(12, cached["download_summary"]["skipped_unchanged"])
+            self.assertEqual(0, cached["download_summary"]["downloaded_files"])
+            self.assertEqual(before, len(hub.download_calls))
+
+            (target / "f03.dll").write_bytes(b"corrupted")
+            (target / "f07.dll").unlink()
+            repaired = hb.pull_runtime_from_hub(hub, "runtime", target_dir=target, apply=True)
+            self.assertEqual(10, repaired["download_summary"]["skipped_unchanged"])
+            self.assertEqual(2, repaired["download_summary"]["downloaded_files"])
+            self.assertEqual(before + 1, len(hub.download_calls))
+            self.assertEqual(payloads["f03.dll"], (target / "f03.dll").read_bytes())
+            self.assertEqual(payloads["f07.dll"], (target / "f07.dll").read_bytes())
+
+    def test_pack_grouping_respects_target_and_keeps_reversible_offsets(self):
+        old_target = hb.RUNTIME_PACK_TARGET_BYTES
+        old_entry = hb.RUNTIME_PACK_MAX_ENTRY_BYTES
+        old_min = hb.RUNTIME_PACK_MIN_FILES
+        hb.RUNTIME_PACK_TARGET_BYTES = 10
+        hb.RUNTIME_PACK_MAX_ENTRY_BYTES = 10
+        hb.RUNTIME_PACK_MIN_FILES = 4
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td) / "runtime"
+                root.mkdir()
+                payloads = {}
+                for index in range(8):
+                    rel = f"g{index:02d}.dll"
+                    data = bytes([65 + index]) * 4
+                    _write(root, rel, data)
+                    payloads[rel] = data
+                hub = FakeHub()
+                published = hb.publish_runtime_to_hub(
+                    hub, root, repo_ref="runtime", profile="full", apply=True
+                )
+                self.assertEqual(4, len(hub.upload_calls))
+                self.assertEqual(4, published["upload_summary"]["uploaded_packs"])
+                self.assertEqual(4, len(hub.manifest["packs"]))
+                by_pack = {}
+                for item in hub.manifest["files"]:
+                    by_pack.setdefault(item["pack_id"], []).append(item)
+                self.assertEqual(4, len(by_pack))
+                for items in by_pack.values():
+                    offsets = sorted(item["pack_offset"] for item in items)
+                    self.assertEqual([0, 4], offsets)
+                target = Path(td) / "target"
+                hb.pull_runtime_from_hub(hub, "runtime", target_dir=target, apply=True)
+                for rel, data in payloads.items():
+                    self.assertEqual(data, (target / rel).read_bytes())
+        finally:
+            hb.RUNTIME_PACK_TARGET_BYTES = old_target
+            hb.RUNTIME_PACK_MAX_ENTRY_BYTES = old_entry
+            hb.RUNTIME_PACK_MIN_FILES = old_min
+
+    def test_repack_migrates_unpacked_runtime_into_packs(self):
+        old_min = hb.RUNTIME_PACK_MIN_FILES
+        old_target = hb.RUNTIME_PACK_TARGET_BYTES
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td) / "runtime"
+                root.mkdir()
+                payloads = {}
+                for index in range(8):
+                    rel = f"h{index:02d}.dll"
+                    data = f"legacy-{index}".encode("utf-8")
+                    _write(root, rel, data)
+                    payloads[rel] = data
+                hub = FakeHub()
+                hb.RUNTIME_PACK_MIN_FILES = 999
+                hb.RUNTIME_PACK_TARGET_BYTES = 99 * 1024 * 1024
+                legacy = hb.publish_runtime_to_hub(
+                    hub, root, repo_ref="runtime", profile="full", apply=True
+                )
+                self.assertEqual(2, legacy["schema_version"])
+                self.assertEqual(8, len(hub.upload_calls))
+                hb.RUNTIME_PACK_MIN_FILES = 4
+                hb.RUNTIME_PACK_TARGET_BYTES = 100
+                migrated = hb.publish_runtime_to_hub(
+                    hub, root, repo_ref="runtime", profile="full", apply=True, repack=True
+                )
+                self.assertEqual(3, migrated["schema_version"])
+                self.assertEqual(1, migrated["upload_summary"]["uploaded_packs"])
+                self.assertEqual(8, migrated["upload_summary"]["packed_files"])
+                self.assertEqual(9, len(hub.upload_calls))
+                target = Path(td) / "target"
+                hb.pull_runtime_from_hub(hub, "runtime", target_dir=target, apply=True)
+                for rel, data in payloads.items():
+                    self.assertEqual(data, (target / rel).read_bytes())
+        finally:
+            hb.RUNTIME_PACK_MIN_FILES = old_min
+            hb.RUNTIME_PACK_TARGET_BYTES = old_target
+
+    def test_v2_direct_manifest_skips_unchanged_local_files(self):
+        payloads = {"a.dll": b"alpha", "b.dll": b"beta"}
+        with tempfile.TemporaryDirectory() as td:
+            hub = FakeHub()
+            files = []
+            for index, (rel, data) in enumerate(payloads.items(), start=1):
+                aid = f"att-{index}"
+                hub.attachments[aid] = data
+                files.append({
+                    "path": rel,
+                    "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "attachment_id": aid,
+                })
+            hub.manifest = {
+                "schema_version": 2,
+                "kind": "vision-runtime",
+                "delivery_id": "d" * 64,
+                "files": files,
+            }
+            target = Path(td) / "target"
+            first = hb.pull_runtime_from_hub(hub, "runtime", target_dir=target, apply=True)
+            self.assertEqual(2, first["download_summary"]["downloaded_files"])
+            self.assertEqual(2, len(hub.download_calls))
+            second = hb.pull_runtime_from_hub(hub, "runtime", target_dir=target, apply=True)
+            self.assertEqual(2, second["download_summary"]["skipped_unchanged"])
+            self.assertEqual(2, len(hub.download_calls))
+            (target / "a.dll").write_bytes(b"stale")
+            third = hb.pull_runtime_from_hub(hub, "runtime", target_dir=target, apply=True)
+            self.assertEqual(1, third["download_summary"]["downloaded_files"])
+            self.assertEqual(3, len(hub.download_calls))
+            self.assertEqual(b"alpha", (target / "a.dll").read_bytes())
 
 
 if __name__ == "__main__":

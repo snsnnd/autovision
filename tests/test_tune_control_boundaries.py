@@ -58,7 +58,7 @@ class LiveControlBoundaryTests(unittest.TestCase):
 
         def fake_checkpoint(_cfg, targets, **_kwargs):
             return CommandResult(
-                data={"checkpoint_id": "cp1", "targets": list(targets)}
+                data={"checkpoint_id": "cp1", "attrs": dict.fromkeys(targets, "80")}
             )
 
         def fake_set(_cfg, _pairs, **_kwargs):

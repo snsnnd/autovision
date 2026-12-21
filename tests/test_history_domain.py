@@ -26,6 +26,25 @@ def _make_cfg(tmp: Path) -> RuntimeConfig:
 
 
 class HistoryDomainTests(unittest.TestCase):
+    def test_rpc_inherits_server_roots_and_history_filter_preserves_operation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_cfg(Path(td))
+            server = VcliDaemonServer(cfg)
+            with mock.patch.dict("os.environ", {
+                "VISION_PROJECT_DIR": str(Path(td) / "other"),
+                "VISION_STATE_DIR": str(Path(td) / "other-state"),
+            }):
+                event = server.execute_cli(["project", "info", "missing"])["envelope"]
+                self.assertIn(str(cfg.project_dir), event["error"])
+                for flags, count in [([], 1), (["--op", "project.info"], 1), (["--op", "attr.get"], 0)]:
+                    result = server.execute_cli(["history", "list", *flags])["envelope"]
+                    self.assertEqual(result["operation"], "history.list")
+                    self.assertEqual(result["data"]["count"], count)
+                    self.assertEqual(Path(result["data"]["history_file"]), hs.events_path(cfg))
+                other = Path(td) / "explicit"
+                event = server.execute_cli(["project", "info", "missing", "--project-dir", str(other)])["envelope"]
+                self.assertIn(str(other), event["error"])
+
     def test_local_daemon_flow_trace_stats_filters_clear_and_onboard_memory(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

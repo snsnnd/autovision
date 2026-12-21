@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextvars
 import http.client
 import io
 import json
 import os
 import re
 import socket
+import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +29,59 @@ from .runtime_route import (
 
 PREFIX = "/mvp/"
 DEFAULT_PORT = 8090
+edge_request = contextvars.ContextVar("edge_request", default=False)
+monitor_owner = contextvars.ContextVar("monitor_owner", default=None)
+
+
+def edge_base(exe_path, cfg, *, timeout=1.0, transport="auto"):
+    """Select a read-capable endpoint before dispatch. Never retry a write."""
+    ports = listening_ports_for_exe(exe_path)
+    last_http_error: RuntimeFailure | None = None
+    if transport != "native":
+        for port in sorted(set(ports) - {nc.NATIVE_TCP_PORT}, key=lambda p: (p != DEFAULT_PORT, p)):
+            try:
+                base = discover_base(exe_path, port=port, timeout=timeout, cfg=cfg,
+                                     route=RuntimeRoute(transport="http"))
+                attrs = get_attributes(base, ["组件管理器.当前工程名称", "组件管理器.工作状态"])
+                if attrs.get("组件管理器.当前工程名称") and attrs.get("组件管理器.工作状态") is not None:
+                    return base
+                last_http_error = RuntimeFailure("宿主未返回当前工程或工作状态")
+            except RuntimeFailure as exc:
+                last_http_error = exc
+                continue
+        if transport == "http" or os.environ.get("VCLI_NO_NATIVE") == "1":
+            detail = f"（ports={ports}；{last_http_error}）" if last_http_error else f"（ports={ports}）"
+            raise RuntimeFailure(
+                f"{exe_path.name} 未发现可用的属性服务{detail}",
+                details={"ports": ports, "last_error": str(last_http_error) if last_http_error else None},
+            )
+    if transport != "native" and nc.native_bridge_compatibility(cfg).get("compatible") is False:
+        # The bridge ABI does not match this MVP kernel. Keep WebApi as the
+        # only candidate instead of surfacing a loader/entry-point error.
+        detail = (
+            f"（ports={ports}；{last_http_error}）"
+            if last_http_error else f"（未发现 {exe_path.name} 的监听端口，请确认客户端以管理员运行）"
+        )
+        raise RuntimeFailure(
+            f"{exe_path.name} 未发现可用的 WebApi 服务{detail}",
+            details={"ports": ports, "last_error": str(last_http_error) if last_http_error else None},
+        )
+    if nc.NATIVE_TCP_PORT not in ports:
+        raise RuntimeFailure(f"未找到可用服务，无法确认 18066 属于 {exe_path.name}")
+    return discover_base(exe_path, timeout=timeout, cfg=cfg, route=RuntimeRoute(transport="native"))
+
+
+@dataclass(frozen=True)
+class _ProbeTimeout:
+    exe: Path
+    bridge: Path | None
+    pid: int
+    expires: float
+    health: dict[str, Any]
+
+
+# One short-lived hint for resident clients. Never cache successful connections.
+_native_timeout: _ProbeTimeout | None = None
 
 ROUTES = {
     "get-components-list": {"uiLevel": 0},
@@ -68,29 +125,183 @@ def normalize_url(url: str) -> str:
     return url if url.endswith("/") else url + "/"
 
 
+def _netstat_listening_endpoints(pids: set[int]) -> list[dict[str, Any]]:
+    """Windows fallback for environments where per-process net_connections is denied."""
+    if os.name != "nt" or not pids:
+        return []
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["netstat", "-ano", "-p", "tcp"],
+            capture_output=True, text=True, encoding="mbcs", errors="replace", timeout=3,
+        )
+    except Exception:
+        return []
+    endpoints: list[dict[str, Any]] = []
+    for raw in (proc.stdout or "").splitlines():
+        parts = raw.split()
+        if len(parts) < 5 or not parts[0].upper().startswith("TCP"):
+            continue
+        if parts[3].upper() != "LISTENING":
+            continue
+        try:
+            pid = int(parts[4])
+        except ValueError:
+            continue
+        if pid not in pids:
+            continue
+        local = parts[1]
+        if ":" not in local:
+            continue
+        address, port_text = local.rsplit(":", 1)
+        try:
+            port = int(port_text)
+        except ValueError:
+            continue
+        address = address.strip("[]")
+        endpoints.append({"pid": pid, "process": None, "address": address, "port": port})
+    return endpoints
+
+
 def listening_endpoints_for_exe(exe_path: Path) -> list[dict[str, Any]]:
-    """Return listening endpoint evidence for only the configured host executable."""
+    """Return listening endpoint evidence for only the configured host executable.
+
+    Port 80 is a valid WebApi port (some production projects use it), so no
+    privileged-port filtering is applied.  On Windows ``Process.net_connections``
+    can fail for an elevated/other-session host while the process itself is
+    visible; fall back to the global connection table and ``netstat -ano`` so
+    discovery still sees the host's listening port.
+    """
     import psutil
 
     target = os.path.normcase(str(exe_path.resolve()))
-    endpoints: list[dict[str, Any]] = []
+    matched: list[tuple[int, str]] = []
     for proc in psutil.process_iter(["pid", "name", "exe"]):
         try:
             actual_exe = proc.info.get("exe")
             if not actual_exe or os.path.normcase(str(Path(actual_exe).resolve())) != target:
                 continue
-            for conn in proc.net_connections(kind="inet"):
-                if conn.status == psutil.CONN_LISTEN and conn.laddr:
-                    endpoints.append({"pid": proc.info.get("pid"), "process": proc.info.get("name"),
-                                      "address": conn.laddr.ip, "port": conn.laddr.port})
+            matched.append((int(proc.info.get("pid") or 0), str(proc.info.get("name") or "")))
         except (psutil.AccessDenied, psutil.NoSuchProcess, OSError):
             continue
-    return sorted(endpoints, key=lambda item: (item.get("port", 0), item.get("address") or ""))
+    pids = {pid for pid, _ in matched if pid}
+    names = {pid: name for pid, name in matched}
+    endpoints: list[dict[str, Any]] = []
+
+    def add(pid: Any, address: Any, port: Any) -> None:
+        try:
+            port_int = int(port)
+            pid_int = int(pid) if pid is not None else None
+        except (TypeError, ValueError):
+            return
+        if port_int <= 0 or port_int > 65535 or pid_int not in pids:
+            return
+        endpoints.append({
+            "pid": pid_int,
+            "process": names.get(pid_int),
+            "address": str(address) if address else None,
+            "port": port_int,
+        })
+
+    if pids:
+        for proc in psutil.process_iter(["pid", "name", "exe"]):
+            try:
+                if int(proc.info.get("pid") or 0) not in pids:
+                    continue
+                for conn in proc.net_connections(kind="inet"):
+                    if conn.status == psutil.CONN_LISTEN and conn.laddr:
+                        add(proc.info.get("pid"), conn.laddr.ip, conn.laddr.port)
+            except (psutil.AccessDenied, psutil.NoSuchProcess, OSError):
+                continue
+        if not endpoints:
+            try:
+                for conn in psutil.net_connections(kind="inet"):
+                    if conn.pid in pids and conn.status == psutil.CONN_LISTEN and conn.laddr:
+                        add(conn.pid, conn.laddr.ip, conn.laddr.port)
+            except (psutil.AccessDenied, OSError):
+                pass
+        if not endpoints:
+            for item in _netstat_listening_endpoints(pids):
+                add(item.get("pid"), item.get("address"), item.get("port"))
+    unique = {(e["pid"], e["port"], e["address"]): e for e in endpoints}
+    return sorted(unique.values(), key=lambda item: (item.get("port", 0), item.get("address") or ""))
 
 
 def listening_ports_for_exe(exe_path: Path) -> list[int]:
     """Return TCP listening ports belonging ONLY to the configured MVPlatform.exe path."""
     return sorted({int(item["port"]) for item in listening_endpoints_for_exe(exe_path)})
+
+
+_KEEPALIVE = threading.local()
+
+
+def _keepalive_pool() -> dict[tuple[str, int], http.client.HTTPConnection]:
+    conns = getattr(_KEEPALIVE, "conns", None)
+    if not isinstance(conns, dict):
+        conns = {}
+        _KEEPALIVE.conns = conns
+    return conns
+
+
+def _close_keepalive(key: tuple[str, int] | None = None) -> None:
+    conns = getattr(_KEEPALIVE, "conns", None)
+    if not isinstance(conns, dict):
+        return
+    keys = [key] if key is not None else list(conns)
+    for item in keys:
+        conn = conns.pop(item, None)
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def _post_json_keepalive(url: str, body: bytes, timeout: float) -> tuple[int, bytes]:
+    parsed = urllib.parse.urlsplit(url)
+    key = (str(parsed.hostname or "").lower(), int(parsed.port or 80))
+    target = parsed.path or "/"
+    if parsed.query:
+        target += "?" + parsed.query
+    conns = _keepalive_pool()
+    last_error: Exception | None = None
+    for attempt in (0, 1):
+        existing = conns.get(key)
+        conn = existing
+        if conn is None:
+            conn = http.client.HTTPConnection(key[0], key[1], timeout=timeout)
+            conns[key] = conn
+        try:
+            owner = monitor_owner.get()
+            if conn.sock is None and owner is not None and key[1] not in listening_ports_for_exe(owner):
+                _close_keepalive(key)
+                raise RuntimeFailure("监测端口已不属于当前实例，请重新连接")
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
+            conn.request(
+                "POST", target, body=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, */*",
+                    "Connection": "keep-alive",
+                },
+            )
+            resp = conn.getresponse()
+            raw = resp.read()
+            status = resp.status
+            if str(resp.getheader("Connection") or "").lower() == "close":
+                _close_keepalive(key)
+            return status, raw
+        except (http.client.HTTPException, OSError, socket.timeout) as exc:
+            last_error = exc
+            _close_keepalive(key)
+            # Only a reused keep-alive socket is safely retried; these calls
+            # are read-only get-attributes requests.
+            if existing is not None and attempt == 0 and monitor_owner.get() is None:
+                continue
+            break
+    raise last_error or RuntimeFailure("WebApi keep-alive request failed")
 
 
 def post_json(
@@ -100,6 +311,7 @@ def post_json(
     timeout: float = 3.0,
     expect_json: bool = True,
     route: RuntimeRoute | None = None,
+    keepalive: bool = False,
 ) -> tuple[int, Any]:
     requested = route if route is not None else current_route()
     if not isinstance(requested, RuntimeRoute):
@@ -117,21 +329,33 @@ def post_json(
             },
         )
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=body, method="POST")
-    req.add_header("Content-Type", "application/json")
-    req.add_header("Accept", "application/json, */*")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
-            status = resp.status
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace").strip()
-        raise RuntimeFailure(
-            f"HTTP {exc.code} {url}: {detail[:400] or '(空响应体)'}",
-            details={"http_status": exc.code, "url": url, "body": detail[:400], "transport": "http"},
-        ) from exc
-    except (urllib.error.URLError, http.client.HTTPException, socket.timeout, OSError) as exc:
-        raise RuntimeFailure(f"无法连接 WebApi ({url}): {exc}") from exc
+    if keepalive and url.lower().startswith("http://"):
+        try:
+            status, raw = _post_json_keepalive(url, body, timeout)
+        except (http.client.HTTPException, OSError, socket.timeout) as exc:
+            raise RuntimeFailure(f"无法连接 WebApi ({url}): {exc}") from exc
+        if status >= 400:
+            detail = raw.decode("utf-8", errors="replace").strip()
+            raise RuntimeFailure(
+                f"HTTP {status} {url}: {detail[:400] or '(空响应体)'}",
+                details={"http_status": status, "url": url, "body": detail[:400], "transport": "http"},
+            )
+    else:
+        req = urllib.request.Request(url, data=body, method="POST")
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Accept", "application/json, */*")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            raise RuntimeFailure(
+                f"HTTP {exc.code} {url}: {detail[:400] or '(空响应体)'}",
+                details={"http_status": exc.code, "url": url, "body": detail[:400], "transport": "http"},
+            ) from exc
+        except (urllib.error.URLError, http.client.HTTPException, socket.timeout, OSError) as exc:
+            raise RuntimeFailure(f"无法连接 WebApi ({url}): {exc}") from exc
 
     if not raw:
         if expect_json:
@@ -237,6 +461,27 @@ def _route_failure(
     return RuntimeFailure(message, details=payload)
 
 
+def native_failure_hint(health: dict[str, Any] | None) -> str:
+    error = (health or {}).get("error") or {}
+    if error.get("code") == "BRIDGE_TIMEOUT":
+        stage = f"（阶段：{error['bridge_stage']}）" if error.get("bridge_stage") else ""
+        return f"；18066 TCP 已连接，但原生协议探针超时{stage}。请核对宿主与 DLL"
+    if error.get("code") == "NATIVE_TCP_UNAVAILABLE":
+        return "；18066 端口不可达"
+    if error.get("code") == "BRIDGE_NOT_FOUND":
+        return "；未找到 mvp_bridge.exe"
+    return ""
+
+
+def _native_listener_pid(exe_path: Path) -> int | None:
+    return next((ep.get("pid") for ep in listening_endpoints_for_exe(exe_path)
+                 if ep["port"] == nc.NATIVE_TCP_PORT), None)
+
+
+def work_state_is_running(value: Any) -> bool:
+    return str(value or "").strip().casefold() in {"2", "working", "正在运行"}
+
+
 def discover_base(
     exe_path: Path | None = None,
     *,
@@ -268,6 +513,15 @@ def discover_base(
     cfg = cfg or RuntimeConfig.load(bin_dir=exe_path.parent if exe_path else None)
     exe_path = exe_path or cfg.exe_path
     transport = requested.transport
+    if edge_request.get() and transport == Transport.AUTO and not url and port is None:
+        return edge_base(exe_path, cfg, timeout=timeout)
+
+    def native_base(health: dict[str, Any], host: str = "127.0.0.1") -> RuntimeBase:
+        resolution = RouteResolution(requested, _actual_route(requested, Transport.NATIVE))
+        return RuntimeBase(
+            f"native://{host}:{nc.NATIVE_TCP_PORT}", cfg=cfg,
+            native_health=health, routing=resolution.to_dict(),
+        )
 
     if url and nc.is_native_url(url):
         if transport == Transport.HTTP:
@@ -281,17 +535,13 @@ def discover_base(
         health = nc.native_health(cfg, host=host, probe=True, timeout=timeout, route=requested)
         if not health["native_online"]:
             raise _route_failure(
-                "原生内核探测失败",
+                "原生内核探测失败" + native_failure_hint(health),
                 requested,
                 details={"native_health": health},
                 code="NATIVE_PROBE_FAILED",
                 transport="native",
             )
-        resolution = RouteResolution(requested, _actual_route(requested, Transport.NATIVE))
-        return RuntimeBase(
-            f"native://{host}:{nc.NATIVE_TCP_PORT}", cfg=cfg,
-            native_health=health, routing=resolution.to_dict(),
-        )
+        return native_base(health, host)
 
     if url:
         if transport == Transport.NATIVE:
@@ -311,17 +561,13 @@ def discover_base(
         health = nc.native_health(cfg, probe=True, timeout=timeout, route=requested)
         if not health["native_online"]:
             raise _route_failure(
-                "原生内核不可用（显式 transport=native 禁止回退 HTTP）",
+                "原生内核不可用（显式 transport=native 禁止回退 HTTP）" + native_failure_hint(health),
                 requested,
                 details={"native_health": health},
                 code="NATIVE_UNAVAILABLE",
                 transport="native",
             )
-        resolution = RouteResolution(requested, _actual_route(requested, Transport.NATIVE))
-        return RuntimeBase(
-            f"native://127.0.0.1:{nc.NATIVE_TCP_PORT}", cfg=cfg,
-            native_health=health, routing=resolution.to_dict(),
-        )
+        return native_base(health)
 
     ports = [port] if port is not None else listening_ports_for_exe(exe_path)
     probe_native = (
@@ -329,27 +575,40 @@ def discover_base(
         and port is None
         and os.environ.get("VCLI_NO_NATIVE") != "1"
     )
+    global _native_timeout
     health = None
-    if probe_native:
+    cached_timeout = False
+    hint = _native_timeout
+    if (probe_native and hint and time.monotonic() < hint.expires
+            and exe_path == hint.exe and nc.find_native_bridge(cfg) == hint.bridge
+            and any(p != nc.NATIVE_TCP_PORT for p in ports)
+            and _native_listener_pid(exe_path) == hint.pid):
+        # Only use this hint if a fresh HTTP component-list read succeeds.
+        health = {**hint.health, "probed": False, "cached_timeout": True}
+        cached_timeout = True
+    elif probe_native:
         # Probe the protocol, not just TCP; an unrelated listening socket is not MVP.
         health = nc.native_health(cfg, probe=True, timeout=timeout, route=requested)
         if health["native_online"]:
-            resolution = RouteResolution(requested, _actual_route(requested, Transport.NATIVE))
-            return RuntimeBase(
-                f"native://127.0.0.1:{nc.NATIVE_TCP_PORT}", cfg=cfg,
-                native_health=health, routing=resolution.to_dict(),
-            )
+            return native_base(health)
 
     fallback_reason = "native_probe_failed" if health is not None else None
+    last_http_error: str | None = None
     for p in ports:
         if p == nc.NATIVE_TCP_PORT:
             continue
         base = base_of(p)
         try:
             _st, data = post_json(base + "get-components-list", ROUTES["get-components-list"], timeout=timeout)
-        except RuntimeFailure:
+        except RuntimeFailure as exc:
+            last_http_error = f"{base}: {exc}"
             continue
         if isinstance(data, dict) and isinstance(data.get("compNames"), list):
+            if (not cached_timeout and health and
+                    (health.get("error") or {}).get("code") == "BRIDGE_TIMEOUT"):
+                pid = _native_listener_pid(exe_path)
+                if pid:
+                    _native_timeout = _ProbeTimeout(exe_path, nc.find_native_bridge(cfg), pid, time.monotonic() + 5, health)
             resolution = RouteResolution(
                 requested, _actual_route(requested, Transport.HTTP), fallback_reason
             )
@@ -361,14 +620,26 @@ def discover_base(
                     "native_health": health,
                 })
             return RuntimeBase(base, cfg=cfg, **evidence)
+    if cached_timeout:
+        # The HTTP fallback disappeared: re-probe immediately rather than
+        # treating stale evidence as a current protocol failure.
+        _native_timeout = None
+        health = nc.native_health(cfg, probe=True, timeout=timeout, route=requested)
+        if health["native_online"]:
+            return native_base(health)
     try:
         endpoint_evidence = listening_endpoints_for_exe(exe_path)
     except Exception:
         endpoint_evidence = []
+    detail_text = f"；最后错误: {last_http_error}" if last_http_error else ""
     raise _route_failure(
-        f"未发现 {exe_path} 可用的原生内核或 WebApi（ports={ports}，请确认宿主已启动）",
+        f"未发现 {exe_path} 可用的原生内核或 WebApi（ports={ports}）"
+        + native_failure_hint(health) + detail_text,
         requested,
-        details={"native_health": health, "ports": ports, "endpoints": endpoint_evidence},
+        details={
+            "native_health": health, "ports": ports, "endpoints": endpoint_evidence,
+            **({"last_error": last_http_error} if last_http_error else {}),
+        },
         code="HOST_NOT_FOUND",
     )
 
@@ -385,10 +656,19 @@ def get_components(base: str) -> list[str]:
     return list(names)
 
 
-def get_component_info(base: str, comp: str, *, allow_duplicates: bool = False) -> dict[str, Any]:
+def get_component_info(base: str, comp: str, *, allow_duplicates: bool = False,
+                       metadata_only: bool = False) -> dict[str, Any]:
     """Return strict normalized schema for one runtime component."""
     if nc.is_native_url(base):
-        info = nc.get_component_info(_config(base, None), comp, host=nc.parse_native_host(base))
+        health = getattr(base, "evidence", {}).get("native_health") or {}
+        caps = health.get("capabilities") or {}
+        use_catalog = metadata_only and caps.get("catalog") is True and str(
+            health.get("bridge_version", "")
+        ).startswith("vcli-mvp-bridge-")
+        if not use_catalog and caps.get("attrs") is False:
+            raise RuntimeFailure("当前 bridge 不支持 attrs", code="BRIDGE_CAPABILITY_UNAVAILABLE")
+        info = nc.get_component_info(_config(base, None), comp, host=nc.parse_native_host(base),
+                                     metadata_only=use_catalog)
         attrs: list[dict[str, Any]] = []
         dups: list[str] = []
         seen: set[str] = set()
@@ -454,7 +734,7 @@ def get_component_info(base: str, comp: str, *, allow_duplicates: bool = False) 
     }
 
 
-def get_attributes(base: str, attr_names: list[str]) -> dict[str, Any]:
+def get_attributes(base: str, attr_names: list[str], *, keepalive: bool = False) -> dict[str, Any]:
     if not attr_names:
         return {}
     if nc.is_native_url(base):
@@ -463,6 +743,7 @@ def get_attributes(base: str, attr_names: list[str]) -> dict[str, Any]:
     _st, data = post_json(
         base + "get-attributes",
         dict(ROUTES["get-attributes"], attrNames=attr_names),
+        keepalive=keepalive,
     )
     if not isinstance(data, dict) or not isinstance(data.get("attrVals"), list):
         raise RuntimeFailure("get-attributes 响应必须包含 attrVals 数组")
@@ -491,7 +772,7 @@ def _is_attribute_missing_error(exc: RuntimeFailure) -> bool:
     return int(details.get("http_status") or 0) == 404
 
 
-def get_attributes_partial(base: str, attr_names: list[str]) -> dict[str, Any]:
+def get_attributes_partial(base: str, attr_names: list[str], *, keepalive: bool = False) -> dict[str, Any]:
     """Best-effort get-attributes using native 18066 or binary split when HTTP rejects a missing key."""
     if not attr_names:
         return {"values": {}, "missing": [], "errors": {}, "probe_count": 0}
@@ -509,7 +790,7 @@ def get_attributes_partial(base: str, attr_names: list[str]) -> dict[str, Any]:
         nonlocal probe_count
         probe_count += 1
         try:
-            values.update(get_attributes(base, chunk))
+            values.update(get_attributes(base, chunk, keepalive=keepalive))
             return
         except RuntimeFailure as exc:
             if not _is_attribute_missing_error(exc):
@@ -606,7 +887,7 @@ def set_attributes_verified(
             by_comp.setdefault(comp, []).append((attr, val))
         errors_found: list[str] = []
         for comp, items in by_comp.items():
-            schema = get_component_info(base, comp)["by_name"]
+            schema = get_component_info(base, comp, metadata_only=True)["by_name"]
             for attr, val in items:
                 meta = schema.get(attr)
                 if meta is None:

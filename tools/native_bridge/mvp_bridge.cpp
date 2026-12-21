@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -29,6 +30,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <cstdlib>
 #include <cstring>
@@ -44,6 +46,7 @@
 #include "UI_Interface.h"
 
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "version.lib")
 
 namespace {
 
@@ -56,17 +59,20 @@ struct BridgeError : std::runtime_error {
 constexpr int kMaxImageDimension = 65536;
 constexpr int64_t kMaxImageBytes = 256LL * 1024 * 1024;
 
-std::string utf8_to_gbk(const std::string& s) {
+std::string utf8_to_gbk(const std::string& s, bool strict = false) {
     if (s.empty()) return "";
     if (s.find('\0') != std::string::npos) return "";
     int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.c_str(), -1, nullptr, 0);
     if (wlen <= 0) return "";
     std::wstring wbuf(static_cast<size_t>(wlen), L'\0');
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.c_str(), -1, &wbuf[0], wlen) != wlen) return "";
-    int glen = WideCharToMultiByte(936, 0, wbuf.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    DWORD flags = strict ? WC_NO_BEST_FIT_CHARS : 0;
+    int glen = WideCharToMultiByte(936, flags, wbuf.c_str(), -1, nullptr, 0, nullptr, nullptr);
     if (glen <= 0) return "";
     std::string out(static_cast<size_t>(glen), '\0');  // Win32 length includes NUL
-    if (WideCharToMultiByte(936, 0, wbuf.c_str(), -1, &out[0], glen, nullptr, nullptr) != glen) return "";
+    BOOL substituted = FALSE;
+    if (WideCharToMultiByte(936, flags, wbuf.c_str(), -1, &out[0], glen, nullptr, &substituted) != glen ||
+        (strict && substituted)) return "";
     out.resize(static_cast<size_t>(glen) - 1);  // drop trailing NUL
     return out;
 }
@@ -122,6 +128,32 @@ std::string json_escape(const std::string& in) {
 
 std::string json_str(const std::string& utf8) {
     return "\"" + json_escape(utf8) + "\"";
+}
+
+std::string runtime_fields() {
+    std::wstring path(32768, L'\0');
+    HMODULE dll = GetModuleHandleW(L"MVP_BaseLib.dll");
+    DWORD len = dll ? GetModuleFileNameW(dll, path.data(), static_cast<DWORD>(path.size())) : 0;
+    path.resize(len < path.size() ? len : 0);
+    DWORD ignored = 0;
+    DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+    std::vector<unsigned char> bytes(size);
+    void* raw = nullptr;
+    UINT count = 0;
+    std::ostringstream version;
+    if (size && GetFileVersionInfoW(path.c_str(), 0, size, bytes.data()) &&
+        VerQueryValueW(bytes.data(), L"\\", &raw, &count) && count >= sizeof(VS_FIXEDFILEINFO)) {
+        const auto& v = *static_cast<VS_FIXEDFILEINFO*>(raw);
+        version << HIWORD(v.dwFileVersionMS) << '.' << LOWORD(v.dwFileVersionMS)
+                << '.' << HIWORD(v.dwFileVersionLS) << '.' << LOWORD(v.dwFileVersionLS);
+    }
+    return "\"protocol_version\":2,\"bridge_version\":\"vcli-mvp-bridge-2.0.1\","
+           "\"build_arch\":\"x64\",\"runtime_dll_path\":" + json_str(std::filesystem::path(path).u8string()) +
+           ",\"runtime_version\":" + json_str(version.str());
+}
+
+void probe_stage(const char* stage) {
+    std::cerr << "VCLI_STAGE:" << stage << std::endl;
 }
 
 bool check_port_open(const char* host, unsigned short port) {
@@ -506,12 +538,15 @@ struct TreeInfo {
     std::vector<SlotInfo> slots;
 };
 
-bool read_tree(TreeInfo& info, std::string& err) {
+bool read_tree(TreeInfo& info, std::string& err, bool trace = false) {
+    if (trace) probe_stage("project");
     info.project = gbk_to_utf8(MVP_GetAttrVal(const_cast<char*>(utf8_to_gbk("组件管理器").c_str()),
                                               const_cast<char*>(utf8_to_gbk("当前工程名称").c_str())));
+    if (trace) probe_stage("libraries");
     info.libs = gbk_to_utf8(MVP_GetAttrVal(const_cast<char*>(utf8_to_gbk("组件管理器").c_str()),
                                            const_cast<char*>(utf8_to_gbk("已使用的库文件").c_str())));
 
+    if (trace) probe_stage("component_tree");
     MSG_HEAD* pTree = MVP_GetComponentTree();
     if (!pTree) {
         err = "MVP_GetComponentTree returned NULL";
@@ -576,9 +611,11 @@ std::string build_tree_json(const TreeInfo& info) {
     return os.str();
 }
 
-bool build_attrs_json(const std::string& comp_utf8, std::string& out_json, bool& found, std::string& err) {
+bool build_attrs_json(const std::string& comp_utf8, std::string& out_json, bool& found, std::string& err,
+                      const std::string& mode = "attrs") {
     std::string compGbk = utf8_to_gbk(comp_utf8);
     found = false;
+    if (mode == "links") probe_stage("attribute_catalog");
     MSG_HEAD* pAttrs = MVP_GetComponentAttrInfo(const_cast<char*>(compGbk.c_str()), ATTR_FILTER_ALL);
     if (!pAttrs) {
         out_json = "{\"found\":false,\"component\":" + json_str(comp_utf8) + ",\"attributes\":[]}";
@@ -588,7 +625,7 @@ bool build_attrs_json(const std::string& comp_utf8, std::string& out_json, bool&
     if (!message_total_len(pAttrs, total, err)) return false;
 
     struct AttrRow {
-        std::string name, group, desc, val, real_val, link, type_str;
+        std::string name, name_gbk, group, desc, val, real_val, link, type_str;
         int subtype = 0;
         bool output = false, readonly = false, has_link = false;
     };
@@ -616,28 +653,32 @@ bool build_attrs_json(const std::string& comp_utf8, std::string& out_json, bool&
             r.name = gbk_to_utf8(aName.c_str());
             r.group = gbk_to_utf8(aGroup.c_str());
             r.desc = gbk_to_utf8(aDesc.c_str());
-            r.val = gbk_to_utf8(aVal.c_str());
+            if (mode == "attrs") r.val = gbk_to_utf8(aVal.c_str());
             r.subtype = static_cast<int>(view.head->SubType);
             r.output = view.head->AttrOutput != 0;
             r.readonly = view.head->AttrReadOnly != 0;
             r.has_link = view.head->AttrHasLink != 0;
-            std::string tStr;
-            MVP_GetAttrTypeStr(view.head->SubType, tStr);
-            r.type_str = gbk_to_utf8(tStr.c_str());
-
-            // Copy the SDK-owned name before the next SDK call and use the copy.
-            std::string nameGbk = aName;
-            char* rv = MVP_GetAttrRealVal(const_cast<char*>(compGbk.c_str()), const_cast<char*>(nameGbk.c_str()));
-            r.real_val = (rv && *rv) ? gbk_to_utf8(rv) : r.val;
-            if (r.has_link) {
-                char* lk = MVP_GetAttributeLink(const_cast<char*>(compGbk.c_str()),
-                                                const_cast<char*>(nameGbk.c_str()));
-                r.link = gbk_to_utf8(lk);
-            }
+            if (mode == "links" && !r.has_link) continue;
+            r.name_gbk = std::move(aName);
             rows.push_back(std::move(r));
         }
     }
 
+    // Finish parsing the SDK-owned message before issuing more remote calls.
+    for (auto& r : rows) {
+        std::string type;
+        MVP_GetAttrTypeStr(r.subtype, type);
+        r.type_str = gbk_to_utf8(type.c_str());
+        if (mode == "catalog") continue;
+        if (mode == "attrs") {
+            char* rv = MVP_GetAttrRealVal(compGbk.data(), r.name_gbk.data());
+            r.real_val = (rv && *rv) ? gbk_to_utf8(rv) : r.val;
+        }
+        if (r.has_link) {
+            if (mode == "links") probe_stage("link_target");
+            r.link = gbk_to_utf8(MVP_GetAttributeLink(compGbk.data(), r.name_gbk.data()));
+        }
+    }
     found = true;
     std::ostringstream os;
     os << "{";
@@ -650,16 +691,15 @@ bool build_attrs_json(const std::string& comp_utf8, std::string& out_json, bool&
         const auto& r = rows[i];
         os << "{\"name\":" << json_str(r.name)
            << ",\"group\":" << json_str(r.group)
-           << ",\"describe\":" << json_str(r.desc)
-           << ",\"value\":" << json_str(r.real_val)
-           << ",\"raw_value\":" << json_str(r.val)
-           << ",\"type\":" << json_str(r.type_str)
+           << ",\"describe\":" << json_str(r.desc);
+        if (mode == "attrs") os << ",\"value\":" << json_str(r.real_val) << ",\"raw_value\":" << json_str(r.val);
+        os << ",\"type\":" << json_str(r.type_str)
            << ",\"type_id\":" << r.subtype
            << ",\"output\":" << (r.output ? "true" : "false")
            << ",\"readonly\":" << (r.readonly ? "true" : "false")
-           << ",\"has_link\":" << (r.has_link ? "true" : "false")
-           << ",\"link\":" << json_str(r.link)
-           << "}";
+           << ",\"has_link\":" << (r.has_link ? "true" : "false");
+        if (mode != "catalog") os << ",\"link\":" << json_str(r.link);
+        os << "}";
     }
     os << "]}";
     out_json = os.str();
@@ -1319,6 +1359,49 @@ bool collect_output_attrs(const std::string& comp, std::string& out, std::string
     return true;
 }
 
+// Keep 1 ms single-channel polling inside the connected worker. The caller
+// still checks project/state on this session before publishing the batch.
+std::string sample_burst(const Json& args) {
+    using namespace std::chrono;
+    const Json* key = args.find("key");
+    std::string comp, attr;
+    if (!key || !split_dot_pair(key->as_string(), comp, attr))
+        throw BridgeError("MVP_USAGE", "sample.burst requires component.attribute");
+    auto c = utf8_to_gbk(comp, true), a = utf8_to_gbk(attr, true);
+    if (c.empty() || a.empty()) throw BridgeError("GBK_ENCODING_ERROR", "invalid attribute name");
+    // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803+).
+    std::unique_ptr<void, decltype(&CloseHandle)> timer(
+        CreateWaitableTimerExW(nullptr, nullptr, 0x2, TIMER_ALL_ACCESS), CloseHandle);
+    const auto begin = steady_clock::now();
+    auto due = begin;
+    std::string result = "{\"samples\":[";
+    for (int i = 0; i < 24; ++i) {
+        const auto remaining = due - steady_clock::now();
+        if (remaining > steady_clock::duration::zero()) {
+            LARGE_INTEGER wait;
+            wait.QuadPart = -std::max<long long>(1, duration_cast<nanoseconds>(remaining).count() / 100);
+            if (timer && SetWaitableTimer(timer.get(), &wait, 0, nullptr, nullptr, FALSE))
+                WaitForSingleObject(timer.get(), 2);
+            else
+                Sleep(1);
+        }
+        const auto start = steady_clock::now();
+        if (i && start - begin >= milliseconds(32)) break;
+        due = std::max(due + milliseconds(1), start);
+        char* raw = MVP_GetAttrRealVal(c.data(), a.data());
+        if (!raw) raw = MVP_GetAttrVal(c.data(), a.data());
+        FILETIME ft;
+        GetSystemTimePreciseAsFileTime(&ft);
+        const uint64_t ticks = (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+        if (i) result += ",";
+        result += "[" + std::to_string((ticks - 116444736000000000ULL) / 10) + ",";
+        result += raw ? json_str(gbk_to_utf8(raw)) : "null";
+        result += "]";
+        if (!raw || result.size() > 1024 * 1024) break;
+    }
+    return result + "]}";
+}
+
 std::string snapshot_shapes_json(const ImageSnapshot* snap, bool full_shape) {
     if (!snap) return "{\"standard\":null,\"actual\":null,\"region\":null}";
     return "{\"standard\":" + shape_json(snap->std_shape, full_shape) +
@@ -1365,12 +1448,12 @@ int run_serve(bool bLocal, const std::string& project, const std::string& libs) 
             std::string data;
 
             if (op == "session-open") {
-                data = "{\"session\":" +
+                data = "{" + runtime_fields() + ",\"session\":" +
                        json_str(req.find("session") ? req.find("session")->as_string() : "") +
                        ",\"mvp_initial_count\":1"
                        ",\"capabilities\":{\"tree\":true,\"attrs\":true,\"get\":true,\"set\":true,"
-                       "\"schema_probe\":true,\"project_save\":true,\"eval_prepare\":true,"
-                       "\"eval_run\":true,\"events_poll\":true,\"command\":false}}";
+                       "\"catalog\":true,\"links\":true,\"schema_probe\":true,\"project_save\":true,\"eval_prepare\":true,"
+                       "\"eval_run\":true,\"events_poll\":true,\"sample_burst\":true,\"command\":false}}";
             } else if (op == "session-close") {
                 g_event_listening.store(false);
                 emit_serve(id, true, op, "{}", "", "", GetTickCount() - started);
@@ -1385,14 +1468,16 @@ int run_serve(bool bLocal, const std::string& project, const std::string& libs) 
                 TreeInfo tree;
                 if (!read_tree(tree, err)) throw BridgeError("MVP_TREE_FAILED", err);
                 data = build_tree_json(tree);
-            } else if (op == "attrs") {
+            } else if (op == "attrs" || op == "catalog" || op == "links") {
                 std::string comp = args.find("component") ? args.find("component")->as_string() : "";
                 if (comp.empty()) throw BridgeError("MVP_USAGE", "attrs requires component");
                 bool found = false;
-                if (!build_attrs_json(comp, data, found, err)) {
+                if (!build_attrs_json(comp, data, found, err, op)) {
                     throw BridgeError("MVP_INVALID_MESSAGE_SEGMENT", err);
                 }
                 if (!found) throw BridgeError("MVP_COMPONENT_NOT_FOUND", "组件不存在: " + comp);
+            } else if (op == "sample.burst") {
+                data = sample_burst(args);
             } else if (op == "get") {
                 std::vector<std::string> keys;
                 const Json* keys_json = args.find("keys");
@@ -1407,6 +1492,11 @@ int run_serve(bool bLocal, const std::string& project, const std::string& libs) 
                 std::vector<std::string> failed;
                 bool first = true;
                 if (const Json* pairs = args.find("pairs"); pairs && pairs->kind == Json::Object) {
+                    for (const auto& [key, value] : pairs->fields) {
+                        auto text = json_scalar_to_string(value);
+                        if (utf8_to_gbk(key, true).empty() || (!text.empty() && utf8_to_gbk(text, true).empty()))
+                            throw BridgeError("GBK_ENCODING_ERROR", "属性名或值无法无损转换为 GBK");
+                    }
                     for (const auto& [key, value] : pairs->fields) {
                         std::string comp, attr;
                         if (!split_dot_pair(key, comp, attr) || !set_attr_checked(comp, attr, json_scalar_to_string(value), err)) {
@@ -1788,7 +1878,7 @@ int main() {
     std::vector<std::string> argv = get_cmd_args_utf8();
     if (argv.size() < 2) {
         emit_result(false, "usage", "{}",
-                    "usage: mvp_bridge <probe|tree|attrs|get|set|snap|eval-sandbox> [options]",
+                    "usage: mvp_bridge <probe|tree|attrs|catalog|links|get|set|snap|eval-sandbox> [options]",
                     "MVP_USAGE");
         return 2;
     }
@@ -1873,6 +1963,15 @@ int main() {
         }
     }
 
+    if (cmd == "set" || cmd == "get" || cmd == "attrs" || cmd == "catalog" || cmd == "links") {
+        auto invalid = [](const std::string& s) { return !s.empty() && utf8_to_gbk(s, true).empty(); };
+        if (std::any_of(pos.begin(), pos.end(), invalid) || std::any_of(links.begin(), links.end(), invalid)
+            || invalid(project) || invalid(saveAs)) {
+            emit_result(false, cmd, "{}", "参数无法无损转换为 GBK", "GBK_ENCODING_ERROR");
+            return 2;
+        }
+    }
+    if (cmd == "probe") probe_stage("initial");
     if (!MVP_Initial(bLocal, bLocal ? nullptr : const_cast<char*>(serverIp.c_str()), false)) {
         emit_result(false, cmd, "{}",
                     bLocal ? "MVP_Initial(local) 失败" : ("无法连接原生内核 TCP " + serverIp + ":18066"),
@@ -1887,6 +1986,7 @@ int main() {
     // Only a local kernel can be licence-initialized from this process; a
     // connect-mode probe must not claim a licence result it never checked.
     bool licChecked = bLocal;
+    if (bLocal && cmd == "probe") probe_stage("license");
     bool licOk = bLocal ? MVP_InitialLicence(const_cast<char*>("C:\\MVP_LIC\\"), nullptr) : false;
 
     if (cmd == "serve") {
@@ -1894,22 +1994,26 @@ int main() {
     }
 
     if (cmd == "probe") {
-        bool pOpen = check_port_open(bLocal ? "127.0.0.1" : serverIp.c_str(), MVP_SERVER_PORT);
+        if (bLocal) probe_stage("port");
+        bool pOpen = !bLocal || check_port_open("127.0.0.1", MVP_SERVER_PORT);
         TreeInfo tree;
-        bool treeOk = read_tree(tree, err);
+        bool treeOk = read_tree(tree, err, true);
+        probe_stage("response");
         std::ostringstream os;
-        os << "{\"local\":" << (bLocal ? "true" : "false")
+        os << "{" << runtime_fields() << ",\"local\":" << (bLocal ? "true" : "false")
            << ",\"license_checked\":" << (licChecked ? "true" : "false")
            << ",\"license_ok\":" << (licChecked ? (licOk ? "true" : "false") : "null")
            << ",\"port_18066_open\":" << (pOpen ? "true" : "false")
            << ",\"tree_ok\":" << (treeOk ? "true" : "false")
            << ",\"capabilities\":{\"tree\":true,\"attrs\":true,\"get\":true,\"set\":true,"
+              "\"catalog\":true,\"links\":true,\"snap\":true,\"slots\":true,"
               "\"command\":true,\"script_write\":true,\"project_save\":true,"
               "\"events\":true,\"schema_probe\":true,\"serve\":true}"
            << ",\"tree\":" << (treeOk ? build_tree_json(tree) : "null");
         if (!treeOk) os << ",\"tree_error\":" << json_str(err);
         os << "}";
         emit_result(true, "probe", os.str());
+        probe_stage("clear");
     } else if (cmd == "tree") {
         if (!ensure_project_loaded(bLocal, project, libs, err)) {
             emit_result(false, "tree", "{}", "加载工程/库失败: " + err, "MVP_SET_ATTRIBUTE_FAILED");
@@ -1923,21 +2027,21 @@ int main() {
                 emit_result(true, "tree", build_tree_json(tree));
             }
         }
-    } else if (cmd == "attrs") {
+    } else if (cmd == "attrs" || cmd == "catalog" || cmd == "links") {
         if (pos.empty()) {
-            emit_result(false, "attrs", "{}", "缺少组件名称", "MVP_USAGE");
+            emit_result(false, cmd, "{}", "缺少组件名称", "MVP_USAGE");
             exit_rc = 2;
         } else if (!ensure_project_loaded(bLocal, project, libs, err)) {
-            emit_result(false, "attrs", "{}", "加载工程/库失败: " + err, "MVP_SET_ATTRIBUTE_FAILED");
+            emit_result(false, cmd, "{}", "加载工程/库失败: " + err, "MVP_SET_ATTRIBUTE_FAILED");
             exit_rc = 1;
         } else {
             std::string body;
             bool found = false;
-            if (!build_attrs_json(pos[0], body, found, err)) {
-                emit_result(false, "attrs", "{}", "读取组件属性失败: " + err, "MVP_INVALID_MESSAGE_SEGMENT");
+            if (!build_attrs_json(pos[0], body, found, err, cmd)) {
+                emit_result(false, cmd, "{}", "读取组件属性失败: " + err, "MVP_INVALID_MESSAGE_SEGMENT");
                 exit_rc = 1;
             } else {
-                emit_result(found, "attrs", body, found ? "" : ("组件不存在: " + pos[0]),
+                emit_result(found, cmd, body, found ? "" : ("组件不存在: " + pos[0]),
                             found ? "" : "MVP_COMPONENT_NOT_FOUND");
                 if (!found) exit_rc = 1;
             }

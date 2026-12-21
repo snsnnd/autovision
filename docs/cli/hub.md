@@ -33,7 +33,10 @@
 |---|---|---|
 | `hub runners` | 列出已注册 Runner 节点及其 `platform`/`labels`/`status`（需管理员） | 只读 |
 | `hub runner-register <name> [--platform P] [--label k=v] [--save]` | 注册现场 Runner；加 `--save` 将 `hub_runner_*` 凭据保存至 `.state/hub/runner.json` | 默认预览，加 `--apply` 生效 |
-| `hub runner-run [--once]` | 在现场工控机运行 Option A 兼容 Runner（轮询 `claim -> source tar -> vcli 执行 -> logs/artifacts 回传`） | 仅在领到已授权 Job 时于隔离工作区执行步骤 |
+| `hub runner-update <id> [--name N] [--platform P] [--label k=v]... [--clear-labels] [--max-concurrency 1..64] [--status ready\|draining\|disabled] [--version V]` | 使用 `If-Match` CAS 更新 Runner；`--label` 整体替换当前 labels；同步刷新匹配的本地 `runner.json` 展示字段 | 默认预览，加 `--apply` 生效（人类管理员） |
+| `hub runner-restore <id> [--version V]` | 将 disabled Runner 恢复为 ready | 默认预览，加 `--apply` 生效（人类管理员） |
+| `hub runner-delete <id>` | 永久删除已 disabled 且无运行中任务的 Runner（服务端 `/permanent`） | 默认预览，加 `--apply` 生效；运行中或未停用会被拒绝 |
+| `hub runner-run [--once]` | 在现场工控机运行 Option A 兼容 Runner（轮询 `claim -> source tar -> vcli 执行 -> logs/artifacts 回传`；连续模式同步 `/runner/me`、`/runner/config`、`/runner/report`，遵守服务端 `poll_seconds`/`report_interval_seconds` 与 `draining` 状态） | 仅在领到已授权 Job 时于隔离工作区执行步骤；首次为旧版未绑定令牌生成并保存本机 `device_id` |
 | `hub deploy <repo> [--wait] [--download-artifacts DIR]` | 触发固定 commit 的远端部署 Job（默认 `.hub/pipelines/deploy.json`） | 默认预览，加 `--apply` 入队 |
 | `hub remote-diagnose <repo> [--wait] [--download-artifacts DIR]` | 触发远端现场健康诊断与 NG 拼图采集 Job（默认 `.hub/pipelines/diagnose.json`） | 默认预览，加 `--apply` 入队 |
 | `hub release-publish <repo> --job ID --version-label L` / `hub releases` | 从已成功 build Job 创建并列出不可变 Release 快照 | `release-publish` 默认预览，加 `--apply` 生效 |
@@ -147,25 +150,34 @@ python -m vision_cli hub runtime-pull runtime-repo --target .state\runtime-pulle
 4. 若最终文件集合、哈希与 manifest 内容完全不变，返回 `changed=false`、`effect_tier=applied_to_hub_noop`，**不执行 commit**；仅当 profile 等元数据变化时才补交 manifest。
 5. `delivery_id` 仅由选中文件的 `path/size/sha256` 确定性计算，与本地绝对路径和上传时间无关。
 
-回执新增 `upload_summary`：`selected_files/bytes`、`skipped_unchanged`、`bytes_saved`、`pending_upload_files/bytes`、`uploaded_files/bytes/chunks`、`chunked_files`、`removed_files/removed_paths`，以及每个文件的 `action`（`skip_unchanged` / `upload` / `reupload` / `upload_chunked` / `reupload_chunked` / `uploaded[_chunked]`）。
+回执新增 `upload_summary`：`selected_files/bytes`、`skipped_unchanged`、`bytes_saved`、`pending_upload_files/bytes`、`uploaded_files/bytes/chunks`、`uploaded_packs`、`packed_files`、`transfer_requests`、`pack_target_bytes`、`transfer_workers`、`chunked_files`、`removed_files/removed_paths`，以及每个文件的 `action`（`skip_unchanged` / `upload` / `reupload` / `upload_chunked` / `reupload_chunked` / `uploaded` / `uploaded_chunked` / `uploaded_packed`）。
 
-### 3.2.3 大文件分块（>100 MiB）
+### 3.2.3 小文件 pack 与并发传输
+
+- 当本次需要上传的小文件（不超过 16 MiB）数量达到 8 个，或两个以上小文件合计达到 24 MiB 时，按路径顺序打包为不超过约 **24 MiB** 的连续 `.pack` 附件（`runtime/packs/<pack_id>.pack`），每个文件在 manifest 中只记录 `pack_id` + `pack_offset`；1756 个小文件可从 1756 次请求降为几十次。
+- pack 内文件和 pack 本身都记录 SHA-256；pull 按 pack 分组，只下载包含缺失/变更文件的 pack，一次流式下载并校验 pack，再按偏移切片校验每个文件后原子落盘。
+- 已存在且 `size + SHA-256` 一致的本地文件标记为 `skip_unchanged`，不再发起下载；该行为同样适用于旧 v1/v2 manifest。预览与 apply 回执新增 `download_summary`（`selected_files/bytes`、`skipped_unchanged`、`pending_files/bytes`、`downloaded_files/bytes`、`downloaded_packs`、`transfer_requests` 等）。
+- HubClient 使用每线程持久 `HTTPConnection`/`HTTPSConnection`（Keep-Alive，连接复用）并按 4–8（默认 6）并发执行 pack、普通附件与分块下载/上传；大 pack/分块及整体传输在 stderr 显示节流进度，不会污染 `--json` 的 stdout。
+- 小文件 pack 仅在需要打包时启用；仅少量改动的小文件仍走单附件以免增量发布重传整包。对已有旧清单可运行 `hub runtime-publish ... --repack --apply` 强制把当前小文件重新打包为 pack（上传走服务器入网，通常远快于拉取）。`--repack` 预览也显示为待上传；pack 条目在 manifest 中使用 `pack_id/pack_offset`，不写 `attachment_id/chunks`。
+
+### 3.2.4 大文件分块（>100 MiB）
 
 - Hub 附件上限为 100 MiB（`MAX_ATTACHMENT_BYTES`）。超过上限的文件按 **64 MiB**（`RUNTIME_CHUNK_BYTES`）切片，每片作为独立附件上传，显示名为 `runtime/<path>.part000`、`runtime/<path>.part001` …。
-- 上传时逐片流式读取到临时文件并计算 SHA-256，不把整个大文件读入内存。
+- 上传时逐片流式读取到临时文件并计算 SHA-256，不把整个大文件读入内存；上传与下载均显示分块进度（例如 `runtime pull big.dll chunk 3/14: 12.0/64.0 MiB (18%)`）。
 - manifest v2 的分块条目只含 `path,size,sha256,chunks:[{index,offset,size,sha256,attachment_id}]`，**不含**单文件 `attachment_id`。
-- pull 时按 `index` 顺序下载，逐片校验 `sha256`，写入目标目录旁的临时文件，再校验整文件 SHA-256，最后 `os.replace` 原子落位；不一次性加载所有分块。
-- pull 拒绝：越界/绝对路径、空 `chunks`、重复 `index`、非法 `offset/size`、分块不连续、总大小或整文件 SHA-256 不一致。
+- pull 时逐片流式下载、逐片校验 `sha256`，写入临时分片文件后再拼接校验整文件 SHA-256，最后 `os.replace` 原子落位；不一次性加载所有分块。
+- pull 拒绝：越界/绝对路径、空 `chunks`、重复 `index`、非法 `offset/size`、分块不连续、总大小或整文件 SHA-256 不一致，以及未知/越界的 pack 引用。
 
-### 3.2.4 manifest 版本与兼容性
+### 3.2.5 manifest 版本与兼容性
 
-- 新发布写入 `schema_version=2`，使用 `files` 数组；小文件条目仍为 `path,size,sha256,attachment_id`，行为不变。旧 pull 在缺少 `attachments` 时会回退读取 `files`，因此小文件包对旧读者仍兼容。
-- `pull_runtime_from_hub` 同时接受 v1（`attachments`/`files` + `attachment_id`）与 v2（`files` + `chunks`）manifest；v1 小文件包可继续拉取。
+- 新发布在无 pack 时继续写入 `schema_version=2`（`files` 数组，小文件条目为 `path,size,sha256,attachment_id`，分块条目为 `chunks`）；使用 pack 时写入 `schema_version=3`（额外顶层 `packs` 映射 `pack_id -> {attachment_id,size,sha256}`，文件条目为 `path,size,sha256,pack_id,pack_offset`）。旧 pull 在缺少 `attachments` 时会回退读取 `files`，v1/v2 旧包对旧读者保持兼容；旧客户端不识 v3 pack，需要更新客户端拉取 pack 包。
+- `pull_runtime_from_hub` 同时接受 v1（`attachments`/`files` + `attachment_id`）、v2（`files` + `attachment_id`/`chunks`）与 v3（`files` 中的 `pack_id/pack_offset` + 顶层 `packs`）manifest；v1 小文件包可继续拉取。
 
-### 3.2.5 速度预期
+### 3.2.6 速度预期
 
 - minimal 首次发布只扫描/哈希选中文件并上传新增内容；在干净仓库上仍需完整上传一次所选运行时（通常远小于 6.3 GB 全量）。
 - 后续发布仍会遍历并哈希本地选中文件以确认内容，但相同内容不产生任何上传；`bytes_saved` 反映节省的上传字节。
+- 多小文件场景使用 pack + Keep-Alive + 并发后，请求数与 TCP 握手开销大幅下降；拉取重复环境时本地哈希一致的已有文件直接跳过。
 - full profile 会遍历更广的目录和扩展名，首次扫描/上传明显更慢；日常增量发布建议保持 minimal。
 - 发布只读取源目录并写 Hub；拉取只写隔离目标目录，不激活宿主、不写入受保护 `bin_win64`。
 
@@ -194,12 +206,16 @@ python -m vision_cli hub assemble `
 - **Runner 安全隔离**：`hub_runner_*` 凭据独立保存在 `.state/hub/runner.json`（与用户/Agent `.state/hub/config.json` 分离）；tar 解压严格拦截绝对路径、`..` 与符号/硬链接；制品上传路径强制限定在当前 attempt 工作目录内。
 - **定向调度兼容性**：`--target-platform` / `--target-label` 与 Runner `platform`/`labels` 匹配依赖 Hub schema 11；旧版 schema 10 服务端可省略这些字段作为无约束 Runner 运行。
 - **Agent Job 边界**：按 Hub 契约，目前 `hub_agent_*` 令牌不可创建或取消 Job，远程部署/诊断 Job 需由人类会话令牌发起。
+- **设备绑定与激活码**：Hub 新提供的 `POST /api/v1/runners/{id}/activation` 生成一次性 `hub_activate_*` 激活码，设备通过 `POST /api/v1/runner/activate` 提交本机持久 UUID `device_id` 换取设备专属 `hub_runner_*` 凭据。此后所有 `/api/v1/runner/*` 请求携带 `X-Runner-Device-Id`；同节点凭据复制到其他设备会因 `RUNNER_DEVICE_MISMATCH` 被拒绝。旧版未绑定令牌可在首次携带 `device_id` 请求时迁移绑定。`/api/v1/runner/me`、`/runner/config`、`/runner/report`、`/runner/ssh-ca` 均使用该凭据与设备头；旧 Hub 缺少这些接口时客户端忽略同步并保持基础轮询兼容。
+- **运行配置与上报**：`hub runner-run` 连续模式读取服务端下发的平台、标签、状态与轮询/上报间隔；`draining` 时停止领取新任务但继续上报。设备报告仅包含客户端版本、主机/系统/架构、本机路径、MVP 是否安装、工程 XML 列表、本机实例清单（`environment.instances`，含实例 ID/名称/目录/绑定工程/工程列表）等非秘密信息，不包含 Runner 令牌。
+- **反向外连 SSH 中继**：工控机 Runner 连续运行时主动建立 `ws(s)://<Hub>/relay/tunnel` 出站连接（Runner 设备凭据认证），无需工控机公网 IP 或入站端口。`vcli hub ssh <环境>` 在环境 SSH 配置有效且 `GET /relay/status` 找到唯一匹配 Runner 时，自动打开本机回环 TCP→Hub `/relay/session` WebSocket→Runner 隧道→目标 `127.0.0.1:22`；Hub 只转发不解析 SSH 加密流量。环境 `host` 在纯中继模式下可填占位主机名（如 `relay`），实际连接使用中继。多个 Runner 标签匹配同一环境会拒绝并要求消除歧义；无在线隧道时回退环境直连地址。Hub 部署侧 `/relay/` 由 Nginx 转发到 `hub-relay` 服务（默认 `127.0.0.1:8090`）。
+- **机器级 Runner 与实例目标**：一台工控机只有一个 Runner、一个 `device_id` 和一个凭据；本地实例注册表由主状态目录 `ipc_client.json` 的 `instances` 提供（主实例始终为 `main`）。任务可用 job 或 pipeline 的 `instance_id`/`target_instance`/`instance` 指定本地实例（ID、唯一名称或唯一直属工程），未指定时使用 `hub runner-run --default-instance main`。Runner 为该任务解析独立的 `VISION_BIN_DIR`/`VISION_PROJECT_DIR`/`VISION_STATE_DIR`，并注入 `VISION_INSTANCE_ID`/`VISION_INSTANCE_NAME`；步骤 argv 支持 `${INSTANCE_ID}`、`${INSTANCE_NAME}`、`${INSTANCE_BIN_DIR}`、`${INSTANCE_PROJECT_DIR}`、`${INSTANCE_STATE_DIR}` 占位符。任务日志和结果记录 `instance_id`/`instance_name`。`vcli --instance <ID_OR_NAME>` 可对普通 CLI 命令选择同一注册表中的实例（不能与 `--bin-dir`/`--project-dir` 同时使用，`--state-dir` 用作查找注册表的主状态目录）。
 - **日志脱敏**：`history_store` 自动掩码 `--token`、`--password` 与 `--runner-token`。
 - **耦合等级**：C1–C4。
 
 ## 3.4 按请求字节预算分批提交与失败恢复
 
-- `HubClient.plan_commit_changes()` 与 HTTP 发送使用同一 UTF-8 JSON serializer，计入路径/消息的 Unicode、JSON 转义、base64 膨胀、逗号空格、分支/CAS 字段和批次后缀；每批同时不超过 100 changes 与 `MAX_COMMIT_REQUEST_BYTES`（默认 2 MiB）。该预算不是对任意 Hub/反向代理限制的能力探测；Python 集成可通过 `HubClient(..., max_commit_request_bytes=N)` 对齐实际部署限制，CLI 本轮不新增参数。
+- `HubClient.plan_commit_changes()` 与 HTTP 发送使用同一 UTF-8 JSON serializer，计入路径/消息的 Unicode、JSON 转义、base64 膨胀、逗号空格、分支/CAS 字段和批次后缀；每批同时不超过 100 changes 与 `MAX_COMMIT_REQUEST_BYTES`（默认 1 MiB，与官方 Hub 的 JSON 请求体上限一致）。该预算不是对任意 Hub/反向代理限制的能力探测；Python 集成可通过 `HubClient(..., max_commit_request_bytes=N)` 对齐实际部署限制，CLI 本轮不新增参数。
 - 先预检所有 change，再执行任何 commit POST；`hub publish` 还在创建仓库/Agent ref 之前做同一预检。单个 change 无法容纳时返回 `HUB_COMMIT_REQUEST_TOO_LARGE`，携带 `path/request_bytes/max_request_bytes`，不截断、不切开文件、不偷偷改用附件。原有 decoded 单文件 2 MiB 限制保持；单文件小于该值仍可能因 JSON/base64 预算被拒绝。
 - `preview/apply/noop` 增量返回 `data.commit_plan={max_request_bytes,batches_count,atomic,batches:[{changes_count,request_bytes}]}`；未来批次按 40 字符 SHA-1 CAS OID 预算。预览不发送任何 Hub 写请求。小请求仍只发原有单次 commit，不改变 REST 字段；多批继续返回原有 `receipts` 列表，首批保留原 `expected_head_oid`，后续只用前一批校验过的 `head_oid`，冲突后不重读 head 强行续写。
 - 发布层将 `project/share_manifest.json` 放在所有 upsert/delete 之后；最终成功 head 的校验清单与文件保持一致。时间戳 noop 必须验证远端 manifest 的有效 checksum/语义，不能吞掉中断后的 manifest-only 补交。
@@ -231,7 +247,7 @@ python -m vision_cli hub ssh legacy-host --user vision --port 22 --json
 
 ### 通用 Hub 接口需求（建议，当前未实现/未修改服务端）
 
-1. **P0 能力与现有行为契约**：只读 capabilities 明确 `max_commit_request_bytes/max_changes/max_blob_bytes/object_format`（body/decoded 计量与代理有效最小值）；commit 严格执行每请求 `expected_head_oid` 原子 CAS，`413` 保证不落盘，成功回执包含一致 `head_oid/commit_oid`。本地默认 2 MiB 不能替代服务端/代理限额核实。
+1. **P0 能力与现有行为契约**：只读 capabilities 明确 `max_commit_request_bytes/max_changes/max_blob_bytes/object_format`（body/decoded 计量与代理有效最小值）；commit 严格执行每请求 `expected_head_oid` 原子 CAS，`413` 保证不落盘，成功回执包含一致 `head_oid/commit_oid`。本地默认 1 MiB 不能替代服务端/代理限额核实。
 2. **P1 独立 blob 上传**：可复用 streaming/chunk upload session（序号/offset、长度、digest、查询/续传、完成 SHA 校验），返回不可变 `blob_oid`；commit 增加引用既有 blob 的 change，同时兼容旧 `text/content_base64`，解决单个文件 JSON body 超限而非仅批间超限。
 3. **P2 原子快照发布与幂等**：staging transaction 挂载多个 change/blob，最后 `finalize(expected_head_oid, operation_id)` 原子推进分支；提供 operation 状态查询/幂等重试、过期/清理与失败不改变目标 head 的保证。
 

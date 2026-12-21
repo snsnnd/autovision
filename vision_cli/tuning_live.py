@@ -731,7 +731,12 @@ def algo_live_tune(
         if available and _short_metric(component_text, name) not in available
     ]
 
-    checkpoint = rt_dom.attr_checkpoint(cfg, [component_text])
+    # Include conditional parameters even if the first suggestion omits them.
+    targets = [f"{component_text}.{key}" for key in search_schema["params"]]
+    checkpoint = rt_dom.attr_checkpoint(cfg, targets)
+    captured = checkpoint.data.get("attrs") or {}
+    if set(targets) != set(captured):
+        raise ValidationError("在线检查点未完整覆盖搜索参数，已取消调参")
     checkpoint_id = str(checkpoint.data.get("checkpoint_id") or "")
     if not checkpoint_id:
         raise ValidationError("创建在线参数检查点失败：未返回 checkpoint_id")

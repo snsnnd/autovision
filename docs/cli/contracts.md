@@ -1,5 +1,7 @@
 # CLI 公共契约：入口、路径、JSON 与错误
 
+`history list` 默认按时间倒序返回最近 20 条记录。`--op` 只筛选事件的 `op`，例如 `history list --op project.info --json` 的顶层 `operation` 始终是 `history.list`。
+
 ## 1. 入口
 
 推荐入口：

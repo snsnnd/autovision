@@ -90,6 +90,12 @@ function Assert-Administrator {
 }
 
 function Get-SshdBinaryPath {
+    # An MSI install can register the service before this process sees a new PATH.
+    $service = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\sshd' -ErrorAction SilentlyContinue
+    if ($service.ImagePath -match '^"?([^"]+?\\sshd\.exe)"?(?:\s|$)') {
+        $installed = [Environment]::ExpandEnvironmentVariables($Matches[1])
+        if (Test-Path -LiteralPath $installed -PathType Leaf) { return $installed }
+    }
     $candidate = Join-Path $env:SystemRoot 'System32\OpenSSH\sshd.exe'
     if (Test-Path -LiteralPath $candidate -PathType Leaf -ErrorAction SilentlyContinue) {
         return $candidate
@@ -450,7 +456,7 @@ function Show-VerificationCommands {
 }
 
 try {
-    Assert-Administrator
+    if (-not $DryRun) { Assert-Administrator }
 
     $principalName = $Principal.Trim()
     if ([string]::IsNullOrWhiteSpace($principalName)) {
@@ -500,9 +506,8 @@ try {
 
     $sshdPath = Get-SshdBinaryPath
     $sshdService = Get-Service -Name sshd -ErrorAction SilentlyContinue
-    $capabilityState = Get-OpenSshCapabilityState
-
     $serverInstalled = (($null -ne $sshdPath) -and ($null -ne $sshdService))
+    $capabilityState = if (-not $serverInstalled) { Get-OpenSshCapabilityState }
     $capabilityInstalled = ($capabilityState -eq 'Installed')
     $needsInstall = -not ($serverInstalled -or $capabilityInstalled)
 

@@ -19,7 +19,7 @@ Use `hub` to search prior vision solutions across `D:\hub`, publish validated lo
 - Optional metadata-only environment baseline (preview first):
   `python -m vision_cli hub publish <proj> --repo <slug> --env-root <local-MVP-root> --json`
   Inspect `data.env_inventory` / `data.env_inventory_path` and warnings, then repeat with `--apply` to commit `env.inventory.json`. This scans/hashes all categories but uploads no environment file contents or runtime binaries. The inventory omits volatile `generated_at`; it includes the local absolute root and file names/hashes, so review metadata sensitivity before applying. Scan warnings mean the baseline may be incomplete. Omitting `--env-root` does not scan or delete an existing inventory. It does not restore a runtime or change `env.manifest.json` / dependency sync.
-- Publication batches by full UTF-8 JSON body bytes (default 2 MiB) and at most 100 changes. Inspect `data.commit_plan` before `--apply`; a single encoded change that cannot fit fails with `HUB_COMMIT_REQUEST_TOO_LARGE` before commits/ref/repository creation. No automatic file splitting or attachment fallback. The decoded 2 MiB blob limit does not imply its base64/escaped JSON fits.
+- Publication batches by full UTF-8 JSON body bytes (default 1 MiB, matching the official Hub JSON body limit) and at most 100 changes. Inspect `data.commit_plan` before `--apply`; a single encoded change that cannot fit fails with `HUB_COMMIT_REQUEST_TOO_LARGE` before commits/ref/repository creation. No automatic file splitting or attachment fallback. The decoded 2 MiB blob limit does not imply its base64/escaped JSON fits.
 - Multi-batch publication is **not atomic**. The share checksum manifest is committed last; only the final successful `head_oid` is a complete snapshot suitable for deployment. On failure, inspect `partial` and `details.commit_progress` (confirmed receipts/head, rejected vs unknown result). Do not blindly retry a POST or reset the branch. Re-run preview against the current refs/tree, review the remaining diff, then explicitly apply; manifest-only recovery must not be skipped as a timestamp noop. Strict atomic promotion/large single-file upload needs generic Hub staging/blob-upload APIs, not prompt workarounds.
 - Pull project and auto-download missing `Com_dll` files with SHA-256 verification:
   `python -m vision_cli hub pull <repo> --as <local_name> --with-deps --apply --json`
@@ -27,8 +27,15 @@ Use `hub` to search prior vision solutions across `D:\hub`, publish validated lo
 ## 4. Phase 2: Field Runner, Remote Deploy & Remote Diagnose
 - Register field Runner & save credential (admin only):
   `python -m vision_cli hub runner-register line1-win64 --platform windows-x64 --label line=line-1 --save --apply --json`
+- 调整 Runner 标签/平台/名称/并发/状态（`--label` 整体替换 labels，默认预览）：
+  `python -m vision_cli hub runner-update <runner_id> --label line=line-2 --label node=ipc-test-001 --apply --json`
+- 恢复或永久删除 Runner（删除前需先 `--status disabled`，且无运行中任务）：
+  `python -m vision_cli hub runner-restore <runner_id> --apply --json`
+  `python -m vision_cli hub runner-delete <runner_id> --apply --json`
 - Run Option A Runner on the field PC:
   `python -m vision_cli hub runner-run --once --json` (or omit `--once` for continuous polling)
+- Runner 是机器级的：上报 `environment.instances`（主实例 `main` + 主状态目录 `ipc_client.json` 中注册的其他 MVP 实例）。Job/pipeline 可用 `instance_id`/`target_instance`/`instance` 指定本机实例，未指定时用 `--default-instance main`。Runner 按所选实例设置 `VISION_BIN_DIR`/`VISION_PROJECT_DIR`/`VISION_STATE_DIR`，注入 `VISION_INSTANCE_ID`/`VISION_INSTANCE_NAME`，并支持步骤参数 `${INSTANCE_ID}`、`${INSTANCE_NAME}`、`${INSTANCE_BIN_DIR}`、`${INSTANCE_PROJECT_DIR}`、`${INSTANCE_STATE_DIR}`。普通 CLI 可用 `--instance <ID_OR_NAME> --state-dir <主状态目录>` 选择同一注册表实例。
+- Hub SSH 中继：Runner 连续模式自动建立出站 `/relay/tunnel`，`hub ssh <环境> --dry-run` 可看到 `connection_mode=relay` 或 `direct`；中继可用时无需知道工控机 IP（环境 host 可填 `relay` 等占位值，用户与证书仍使用环境 SSH 配置），中继不可用时回退环境直连 host。多个匹配 Runner 会报歧义。
 - Trigger remote deploy or remote diagnose (human session token):
   - `python -m vision_cli hub deploy <repo> --wait --download-artifacts .\deploy_out --apply --json`
   - `python -m vision_cli hub remote-diagnose <repo> --wait --download-artifacts .\diag_out --apply --json`

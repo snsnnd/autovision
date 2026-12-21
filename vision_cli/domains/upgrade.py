@@ -466,3 +466,56 @@ def upgrade(
         phase=phase,
         error=error,
     )
+
+
+def edge_update(
+    cfg: RuntimeConfig,
+    *,
+    manifest: str,
+    root: str | None = None,
+    keep_releases: int = 2,
+    apply: bool = False,
+    restart: bool = False,
+    restart_delay_seconds: float = 6.0,
+) -> CommandResult:
+    """Preview or apply a versioned AutoVision Edge runtime package update."""
+    from .. import edge_update as edge_update_mod
+
+    data = edge_update_mod.apply_update(
+        root, manifest, apply=apply, keep_releases=keep_releases
+    )
+    if restart and apply:
+        from .. import edge_restart
+
+        scheduled = edge_restart.schedule_edge_restart(
+            data.get("root") or root,
+            delay_seconds=restart_delay_seconds,
+        )
+        data = {
+            **data,
+            "restart_requested": True,
+            "restart_scheduled": True,
+            **{f"restart_{k}": v for k, v in scheduled.items() if k != "scheduled"},
+        }
+    elif restart:
+        data = {**data, "restart_requested": True, "restart_scheduled": False}
+    if not data.get("applied"):
+        if data.get("already_current") or not data.get("update_available"):
+            text = f"AutoVision Edge 已是最新版本: {data.get('current_version') or '未安装'}"
+        else:
+            text = (
+                f"预览 Edge 更新: {data.get('current_version') or '未安装'} -> "
+                f"{data.get('latest_version')} (加 --apply 执行)"
+            )
+        if data.get("restart_scheduled"):
+            text += f"；将在 {data.get('restart_delay_seconds')} 秒后重启客户端"
+        elif restart and not apply:
+            text += "；重启需配合 --apply"
+        return CommandResult(data=data, text=text)
+    text = (
+        f"AutoVision Edge 已切换运行包: {data.get('previous_version') or '未安装'} -> "
+        f"{data.get('current_version')}"
+    )
+    if data.get("restart_scheduled"):
+        text += f"；将在 {data.get('restart_delay_seconds')} 秒后重启客户端"
+    return CommandResult(data=data, text=text)

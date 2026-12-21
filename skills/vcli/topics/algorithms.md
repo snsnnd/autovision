@@ -1,5 +1,7 @@
 # Topic: Built-in MVP Algorithms (`vcli algo` & `PowerCV` Reference)
 
+Live tuning checkpoints only search parameters (including conditional parameters). Numeric metrics may have a single trailing `;`; multi-value lists are not scalars. Preserve exact parameter strings for strict write verification.
+
 MVPlatform vision tools live inside `Com_dll/` (`PowerCV.dll`, `BasePackage.dll`, `TCCScript.dll`, `ACP_Runtime2.dll`).
 
 ## 1. Progressive Discovery (Save Tokens)

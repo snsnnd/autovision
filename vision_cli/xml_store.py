@@ -456,6 +456,18 @@ def check_line_points(raw: str) -> str:
     return str(len(pts)) + "," + "".join(f"({x},{y})," for x, y in pts)
 
 
+def unsafe_detector_links(components: dict[str, str]) -> list[str]:
+    """Detector comments with LinkAttr can crash SDK catalog enumeration."""
+    detectors = get_list(own_text(components.get("图像检测器", "")), "创建的组件")
+    unsafe = []
+    for name in detectors:
+        own = own_text(components.get(name, ""))
+        comment = re.search(r"<用户注释\b[^>]*>(.*?)</用户注释>", own, re.S)
+        if comment and "<LinkAttr>" in comment.group(1):
+            unsafe.append(name)
+    return unsafe
+
+
 def validate_text(text: str, *, strict: bool = True) -> ValidationReport:
     """Run structural and optional strict semantic checks on an MVP project XML."""
     errors: list[str] = []
@@ -494,6 +506,9 @@ def validate_text(text: str, *, strict: bool = True) -> ValidationReport:
         errors.append("缺少根组件 组件管理器")
 
     if strict and "组件管理器" in comps:
+        if "<LinkAttr>" in text:
+            for detector in unsafe_detector_links(comps):
+                errors.append(f"{detector}.用户注释 不支持 LinkAttr，可能导致原生宿主退出，请清除该链接")
         # 1. Global unique instance numeric IDs across ALL components & child blocks
         for num, owners in sorted(number_owners(text).items()):
             unique_owners = sorted(set(owners))

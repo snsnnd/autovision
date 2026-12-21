@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -66,6 +68,169 @@ def find_native_bridge(cfg: RuntimeConfig | None = None) -> Path | None:
         if p.is_file():
             return p.resolve()
     return None
+
+
+def _pe_layout(data: bytes) -> tuple[int, list[tuple[int, int, int, int]], int] | None:
+    """Return optional-header offset, section table and data-directory offset."""
+    if len(data) < 64 or data[:2] != b"MZ":
+        return None
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe + 24 > len(data) or data[pe:pe + 4] != b"PE\0\0":
+        return None
+    count, opt_size = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+    opt = pe + 24
+    magic = struct.unpack_from("<H", data, opt)[0]
+    if magic not in (0x10B, 0x20B) or opt_size < (112 if magic == 0x20B else 96):
+        return None
+    dirs = opt + (112 if magic == 0x20B else 96)
+    sections = []
+    table = opt + opt_size
+    for i in range(count):
+        off = table + i * 40
+        if off + 40 > len(data):
+            return None
+        vsize, va, raw_size, raw_ptr = struct.unpack_from("<IIII", data, off + 8)
+        sections.append((va, max(vsize, raw_size), raw_ptr, raw_size))
+    return opt, sections, dirs
+
+
+def _rva_offset(rva: int, sections: list[tuple[int, int, int, int]]) -> int | None:
+    for va, size, ptr, raw_size in sections:
+        if va <= rva < va + max(size, 1) and rva - va < raw_size:
+            return ptr + rva - va
+    return None
+
+
+@functools.lru_cache(maxsize=16)
+def _pe_imports(path: str, mtime_ns: int, size: int, dll_name: str) -> tuple[str, ...] | None:
+    try:
+        data = Path(path).read_bytes()
+        layout = _pe_layout(data)
+        if layout is None:
+            return None
+        _, sections, dirs = layout
+        rva, dir_size = struct.unpack_from("<II", data, dirs + 8)
+        if not rva or not dir_size:
+            return None
+        first = _rva_offset(rva, sections)
+        if first is None:
+            return None
+        target = dll_name.casefold()
+        found: list[str] = []
+        for idx in range(4096):
+            off = first + idx * 20
+            if off + 20 > len(data):
+                return None
+            ilt, timedate, forward, name_rva, iat = struct.unpack_from("<IIIII", data, off)
+            if not any((ilt, timedate, forward, name_rva, iat)):
+                break
+            noff = _rva_offset(name_rva, sections)
+            if noff is None:
+                continue
+            end = data.find(b"\0", noff, min(len(data), noff + 512))
+            if end < 0:
+                continue
+            if data[noff:end].decode("ascii", "replace").casefold() != target:
+                continue
+            thunk_rva = ilt or iat
+            toff = _rva_offset(thunk_rva, sections)
+            if toff is None:
+                return None
+            machine = struct.unpack_from("<H", data, struct.unpack_from("<I", data, 0x3C)[0] + 4)[0]
+            width = 8 if machine == 0x8664 else 4
+            fmt = "<Q" if width == 8 else "<I"
+            for n in range(65536):
+                pos = toff + n * width
+                if pos + width > len(data):
+                    return None
+                value = struct.unpack_from(fmt, data, pos)[0]
+                if not value:
+                    break
+                if value & (1 << (width * 8 - 1)):
+                    continue
+                name_off = _rva_offset(value & ((1 << (width * 8 - 1)) - 1), sections)
+                if name_off is None or name_off + 2 >= len(data):
+                    continue
+                end = data.find(b"\0", name_off + 2, min(len(data), name_off + 1024))
+                if end >= 0:
+                    found.append(data[name_off + 2:end].decode("ascii", "replace"))
+        return tuple(found)
+    except (OSError, struct.error, IndexError):
+        return None
+
+
+@functools.lru_cache(maxsize=16)
+def _pe_exports(path: str, mtime_ns: int, size: int) -> frozenset[str] | None:
+    try:
+        data = Path(path).read_bytes()
+        layout = _pe_layout(data)
+        if layout is None:
+            return None
+        _, sections, dirs = layout
+        rva, dir_size = struct.unpack_from("<II", data, dirs)
+        if not rva or not dir_size:
+            return frozenset()
+        off = _rva_offset(rva, sections)
+        if off is None or off + 40 > len(data):
+            return None
+        count, names_rva = struct.unpack_from("<I", data, off + 24)[0], struct.unpack_from("<I", data, off + 32)[0]
+        names_off = _rva_offset(names_rva, sections)
+        if names_off is None:
+            return None
+        result = set()
+        for i in range(min(count, 65536)):
+            pos = names_off + i * 4
+            if pos + 4 > len(data):
+                break
+            name_rva = struct.unpack_from("<I", data, pos)[0]
+            name_off = _rva_offset(name_rva, sections)
+            if name_off is None:
+                continue
+            end = data.find(b"\0", name_off, min(len(data), name_off + 4096))
+            if end >= 0:
+                result.add(data[name_off:end].decode("ascii", "replace"))
+        return frozenset(result)
+    except (OSError, struct.error, IndexError):
+        return None
+
+
+def effective_runtime_dll(cfg: RuntimeConfig | None, bridge: Path | None = None) -> Path | None:
+    candidates = []
+    if bridge is not None:
+        candidates.append(bridge.parent / "MVP_BaseLib.dll")
+    if cfg is not None:
+        candidates.extend([
+            cfg.bin_dir / "MVP_BaseLib.dll",
+            cfg.com_dll_dir / "MVP_BaseLib.dll",
+            cfg.bin_dir / "Com_depend" / "MVP_BaseLib.dll",
+        ])
+    return next((p.resolve() for p in candidates if p.is_file()), None)
+
+
+def native_bridge_compatibility(cfg: RuntimeConfig | None, bridge: Path | None = None) -> dict[str, Any]:
+    """Check bridge imports against the DLL Windows would load, without starting it.
+
+    Returns compatible=None when the PE files cannot be inspected; only a
+    confirmed missing export disables the bridge.
+    """
+    bridge = bridge or find_native_bridge(cfg)
+    if bridge is None or not bridge.is_file():
+        return {"compatible": None, "reason": "bridge_missing", "bridge": str(bridge or "")}
+    dll = effective_runtime_dll(cfg, bridge)
+    if dll is None:
+        return {"compatible": None, "reason": "runtime_dll_missing", "bridge": str(bridge)}
+    imports = _pe_imports(str(bridge), bridge.stat().st_mtime_ns, bridge.stat().st_size, "MVP_BaseLib.dll")
+    exports = _pe_exports(str(dll), dll.stat().st_mtime_ns, dll.stat().st_size)
+    if imports is None or exports is None:
+        return {"compatible": None, "reason": "unreadable_pe", "bridge": str(bridge), "runtime_dll": str(dll)}
+    missing = sorted(set(imports) - set(exports))
+    return {
+        "compatible": not missing,
+        "reason": "compatible" if not missing else "missing_exports",
+        "bridge": str(bridge),
+        "runtime_dll": str(dll),
+        "missing_imports": missing,
+    }
 
 
 def native_tcp_alive(host: str = "127.0.0.1", port: int = NATIVE_TCP_PORT, timeout: float = 0.35) -> bool:
@@ -187,6 +352,13 @@ def native_health(
         result["error"] = {"message": str(exc), **exc.details}
         return result
     result["probe"] = data
+    for key in ("protocol_version", "bridge_version", "build_arch", "runtime_version", "runtime_dll_path"):
+        if key in data:
+            result[key] = data[key]
+    if result.get("runtime_dll_path"):
+        result["runtime_dll_matches"] = (
+            Path(result["runtime_dll_path"]).resolve() == (cfg.bin_dir / "MVP_BaseLib.dll").resolve()
+        )
     result["mvp_initial"] = data.get("mvp_initial", True) is True
     if data.get("license_checked") is True:
         result["license_ok"] = data.get("license_ok")
@@ -195,7 +367,8 @@ def native_health(
     valid_tree = isinstance(tree, dict) and isinstance(tree.get("components"), list)
     result["tree_ok"] = bool(valid_tree and (
         tree["components"] or tree.get("factories") or data.get("tree_ok") is True
-    ))
+    ) and data.get("tree_ok") is not False)
+    result["components_count"] = len(tree["components"]) if valid_tree else None
     caps = data.get("capabilities")
     if isinstance(caps, dict):
         result["capabilities"].update({k: v for k, v in caps.items() if isinstance(v, bool)})
@@ -228,6 +401,13 @@ def run_bridge(
             details={"code": "BRIDGE_NOT_FOUND", "transport": "native", "fallback": False},
         )
 
+    compatibility = native_bridge_compatibility(cfg, bridge_src)
+    if compatibility.get("compatible") is False:
+        raise RuntimeFailure(
+            "原生桥接器与当前 MVP 内核版本不兼容",
+            details={**compatibility, "code": "BRIDGE_START_FAILED", "reason": "bridge_incompatible",
+                     "transport": "native"},
+        )
     if local:
         if cfg is None:
             raise UsageError("本地无头内核模式需要提供 RuntimeConfig")
@@ -240,6 +420,9 @@ def run_bridge(
         cwd = str(cfg.bin_dir if cfg and cfg.bin_dir.is_dir() else bridge_src.parent)
 
     env = _bridge_env(cfg)
+    popen_kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         proc = subprocess.run(
             cmd,
@@ -248,11 +431,16 @@ def run_bridge(
             capture_output=True,
             timeout=timeout,
             check=False,
+            **popen_kwargs,
         )
     except subprocess.TimeoutExpired as exc:
+        details = {"code": "BRIDGE_TIMEOUT", "operation": args[0], "transport": "native"}
+        for line in (exc.stderr or b"").splitlines():
+            if line.startswith(b"VCLI_STAGE:"):
+                details["bridge_stage"] = line[11:][:48].decode("ascii", "replace")
         raise RuntimeFailure(
             f"mvp_bridge 执行超时 ({timeout}s): {args[0]}", phase="timeout",
-            details={"code": "BRIDGE_TIMEOUT", "operation": args[0], "transport": "native"},
+            details=details,
             partial=args[0] == "set",
         ) from exc
     except OSError as exc:
@@ -309,8 +497,9 @@ def get_components(cfg: RuntimeConfig | None, *, host: str = "127.0.0.1") -> lis
     return [str(x) for x in (data.get("components") or [])]
 
 
-def get_component_info(cfg: RuntimeConfig | None, comp: str, *, host: str = "127.0.0.1") -> dict[str, Any]:
-    data = run_bridge(cfg, ["attrs", comp], local=False, host=host)
+def get_component_info(cfg: RuntimeConfig | None, comp: str, *, host: str = "127.0.0.1",
+                       metadata_only: bool = False) -> dict[str, Any]:
+    data = run_bridge(cfg, ["catalog" if metadata_only else "attrs", comp], local=False, host=host)
     attrs = []
     for row in data.get("attributes") or []:
         attrs.append({
@@ -387,10 +576,13 @@ def save_project(
     The bridge only reports success after the file exists and is non-empty; the
     caller must still validate XML content and read back critical attributes.
     """
+    if not local and cfg is None:
+        cfg = RuntimeConfig.load()
     data = run_bridge(cfg, ["project-save", str(target)], local=local, host=host, timeout=timeout)
     raw_path = Path(str(data.get("path") or target))
-    if not raw_path.is_absolute() and cfg is not None and local:
-        raw_path = cfg.state_dir / "native_runtime" / raw_path
+    if not raw_path.is_absolute() and cfg is not None:
+        root = cfg.state_dir / "native_runtime" if local else cfg.bin_dir
+        raw_path = root / raw_path
     path = raw_path.resolve()
     if not path.is_file() or path.stat().st_size <= 0:
         raise RuntimeFailure(

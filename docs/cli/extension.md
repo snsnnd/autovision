@@ -1,5 +1,11 @@
 # CLI 扩展指南
 
+## 0. 先问：能否做成外挂插件（`plugin`）？
+
+如果只是现场运维/诊断小工具（查询或修改防火墙、查看串口、TCP 收发/监听、系统信息等），优先使用 [外挂小工具插件](plugins.md)：把 `plugin.json` + 脚本放进 `<state_dir>/plugins` 或 `%LOCALAPPDATA%\AutoVisionEdge\plugins`，即可同时被 `vcli plugin run ...` 和 Edge「现场小工具」页面发现，无需修改 CLI/Edge 源码。
+
+只有需要复用核心 XML/宿主/在线写入安全栅栏、或需要成为稳定的一等 CLI 命令（被 flow/recipe/文档/Registry 索引）时，才按下面流程正式新增命令。
+
 ## 1. 新增命令的标准流程
 
 1. 确定命令属于哪个 domain。

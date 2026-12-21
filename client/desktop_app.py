@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from client.bridge import start_bridge_server
+from vision_cli.desktop_rendering import configure_webengine
 
 
 def resolve_dist_dir() -> Path:
@@ -15,8 +16,10 @@ def resolve_dist_dir() -> Path:
 
 
 def main(port: int = 0) -> int:
+    configure_webengine()
     try:
         from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QColor
         from PySide6.QtWebEngineWidgets import QWebEngineView
         from PySide6.QtWidgets import QApplication, QMainWindow
     except ImportError as exc:
@@ -34,6 +37,7 @@ def main(port: int = 0) -> int:
     win.resize(1380, 860)
 
     view = QWebEngineView(win)
+    view.page().setBackgroundColor(QColor("#f3f3f0"))
     view.setUrl(QUrl(f"http://127.0.0.1:{port}/"))
     win.setCentralWidget(view)
     win.show()

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import http.client
+import json
 import os
 from pathlib import Path
 from typing import Any
 
 from ..config import RuntimeConfig
 from ..envelope import CommandResult
-from ..errors import RuntimeFailure, UsageError, ValidationError
+from ..errors import ConflictError, RuntimeFailure, UsageError, ValidationError
 from .. import host_client as hc
 from .. import xml_store as xs
 
@@ -73,7 +75,7 @@ def host_verify(
     base = None
     if procs:
         try:
-            base = hc.discover_base(exe_path, url=url, timeout=1.0)
+            base = hc.discover_base(exe_path, url=url, timeout=1.0, cfg=cfg)
             attrs = hc.get_attributes(base, ["组件管理器.当前工程名称", "组件管理器.工作状态"])
             host_proj = attrs.get("组件管理器.当前工程名称")
             host_state = attrs.get("组件管理器.工作状态")
@@ -131,6 +133,7 @@ def _collect_host_state(cfg: RuntimeConfig, *, target: str = "mvp", url: str | N
     transport = None
     runtime_transport = None
     native_online = False
+    native_error = None
     webapi_online = False
     project_name = None
     work_state = None
@@ -143,7 +146,8 @@ def _collect_host_state(cfg: RuntimeConfig, *, target: str = "mvp", url: str | N
     )
     if procs and (ports or url or native_possible):
         try:
-            base = hc.discover_base(exe_path, url=url, timeout=0.8)
+            base = hc.discover_base(exe_path, url=url, timeout=0.8, cfg=cfg)
+            native_error = getattr(base, "evidence", {}).get("native_health", {}).get("error")
             attrs = hc.get_attributes(base, ["组件管理器.当前工程名称", "组件管理器.工作状态"])
             project_name = attrs.get("组件管理器.当前工程名称")
             work_state = attrs.get("组件管理器.工作状态")
@@ -153,8 +157,8 @@ def _collect_host_state(cfg: RuntimeConfig, *, target: str = "mvp", url: str | N
             runtime_transport = "native_18066" if is_native else "http_webapi"
             native_online = is_native
             webapi_online = not is_native
-        except RuntimeFailure:
-            pass
+        except RuntimeFailure as exc:
+            native_error = (exc.details.get("native_health") or {}).get("error") or native_error
     pending_persist: dict[str, int] = {}
     pdir = cfg.state_dir / "persist_plans"
     if pdir.is_dir():
@@ -178,6 +182,7 @@ def _collect_host_state(cfg: RuntimeConfig, *, target: str = "mvp", url: str | N
         "transport": transport,
         "runtime_transport": runtime_transport,
         "native_online": native_online,
+        **({"native_probe_error": native_error} if native_error else {}),
         "webapi_online": webapi_online,
         "base": base,
         "project": project_name,
@@ -196,13 +201,307 @@ def host_state(cfg: RuntimeConfig, *, target: str = "mvp", url: str | None = Non
     )
     return CommandResult(data=data, text=text)
 
+class HostLiveReader:
+    """Persistent host reader for frequent UI polling.
+
+    Repeatedly calling one-shot ``discover_base`` / ``get_attributes`` opens a
+    fresh native process/TCP connection per poll, which makes the MVP native
+    server log "Connected by client!" / "有客户端退出!当前客户数:0" every second.
+    This reader keeps one persistent connection (NativeSession for 18066, HTTP
+    keep-alive for WebApi) and derives transport from the process endpoint table
+    without raw TCP probes.
+    """
+
+    def __init__(self, cfg: RuntimeConfig, *, target: str = "mvp") -> None:
+        self.cfg = cfg
+        self.target = target
+        self.lock = __import__("threading").Lock()
+        self._native_session = None
+        self._native_key = None
+        self._http_conn = None
+        self._http_key = None
+        self.last_components: list[str] = []
+
+    def _close_native(self) -> None:
+        session, self._native_session = self._native_session, None
+        self._native_key = None
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+
+    def _close_http(self) -> None:
+        conn, self._http_conn = self._http_conn, None
+        self._http_key = None
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        with self.lock:
+            self._close_native()
+            self._close_http()
+
+    def _native(self, host: str):
+        key = (str(self.cfg.bin_dir), host)
+        if self._native_session is None or self._native_key != key:
+            self._close_native()
+            from ..native_session import NativeSession
+            session = NativeSession(
+                self.cfg,
+                serve_supported=True,
+                local=False,
+                host=host,
+                timeout=5.0,
+            )
+            session.open()
+            self._native_session = session
+            self._native_key = key
+        return self._native_session
+
+    def _http(self, port: int, path: str, payload: dict[str, Any], timeout: float = 3.0) -> dict[str, Any]:
+        key = (int(port), str(self.cfg.bin_dir))
+        if self._http_conn is None or self._http_key != key:
+            self._close_http()
+            self._http_conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=timeout)
+            self._http_key = key
+        conn = self._http_conn
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Accept": "application/json, */*", "Connection": "keep-alive"}
+        for attempt in (0, 1):
+            reused = conn.sock is not None
+            try:
+                if conn.sock is not None:
+                    conn.sock.settimeout(timeout)
+                request_path = path if path.startswith("/") else "/mvp/" + path
+                conn.request("POST", request_path, body=body, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status = resp.status
+                if str(resp.getheader("Connection") or "").lower() == "close":
+                    self._close_http()
+                if status >= 400:
+                    detail = raw.decode("utf-8", errors="replace").strip()
+                    raise RuntimeFailure(
+                        f"HTTP {status} {path}: {detail[:400] or '(空响应体)'}",
+                        details={"http_status": status, "body": detail[:400], "transport": "http"},
+                    )
+                if not raw:
+                    raise RuntimeFailure(f"WebApi 返回空响应体: {path}")
+                try:
+                    parsed = json.loads(raw.decode("utf-8", errors="replace"))
+                except ValueError as exc:
+                    raise RuntimeFailure(f"WebApi 返回非 JSON 内容: {str(exc)[:200]}") from exc
+                if not isinstance(parsed, dict):
+                    raise RuntimeFailure("WebApi 响应必须是 JSON 对象")
+                return parsed
+            except (http.client.HTTPException, OSError) as exc:
+                self._close_http()
+                if reused and attempt == 0:
+                    conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=timeout)
+                    self._http_conn = conn
+                    self._http_key = key
+                    continue
+                raise RuntimeFailure(f"无法连接 WebApi (127.0.0.1:{port}): {exc}") from exc
+        raise RuntimeFailure("WebApi 请求失败")
+
+    def _pending_persist(self) -> dict[str, int]:
+        pending: dict[str, int] = {}
+        pdir = self.cfg.state_dir / "persist_plans"
+        if not pdir.is_dir():
+            return pending
+        for pf in sorted(pdir.glob("*.json")):
+            try:
+                pdata = json.loads(pf.read_text(encoding="utf-8"))
+                cnt = len(pdata.get("pairs") or {}) if isinstance(pdata, dict) else 0
+                if cnt:
+                    pending[pf.stem] = cnt
+            except Exception:
+                pass
+        return pending
+
+    def snapshot(self) -> dict[str, Any]:
+        from .. import win_ui
+        from .. import host_client as hc
+        from .. import native_client as nc
+
+        exe_path, _ = win_ui.target_paths(self.cfg, target=self.target)
+        procs = win_ui.running_processes(exe_path)
+        endpoints = hc.listening_endpoints_for_exe(exe_path) if procs else []
+        if procs and not endpoints:
+            endpoints = [{"pid": None, "process": None, "address": None, "port": port}
+                         for port in hc.listening_ports_for_exe(exe_path)]
+        ports = sorted({int(item["port"]) for item in endpoints})
+        pids = [p.pid for p in procs]
+        data: dict[str, Any] = {
+            "target": self.target,
+            "running": bool(procs),
+            "pids": pids,
+            "exe": str(exe_path),
+            "exe_exists": exe_path.is_file(),
+            "listening_ports": ports,
+            "endpoints": endpoints,
+            "transport": None,
+            "runtime_transport": None,
+            "native_online": False,
+            "webapi_online": False,
+            "base": None,
+            "project": None,
+            "work_state": None,
+            "components_count": 0,
+            "pending_persist": self._pending_persist(),
+        }
+        if not procs:
+            self._close_native()
+            self._close_http()
+            self.last_components = []
+            return data
+
+        native_possible = (
+            os.environ.get("VCLI_NO_NATIVE") != "1"
+            and nc.find_native_bridge(self.cfg) is not None
+            and nc.native_bridge_compatibility(self.cfg).get("compatible") is not False
+        )
+        error: str | None = None
+        attrs: dict[str, Any] = {}
+        components: list[str] = []
+        base = None
+        def read_native():
+            nonlocal components, error
+            try:
+                session = self._native("127.0.0.1")
+                keys = ["组件管理器.当前工程名称", "组件管理器.工作状态"]
+                res = session.request("get", keys=keys, timeout=3.0)["data"]
+                raw_values = res.get("values") if isinstance(res, dict) else None
+                attrs = {k: None if (not isinstance(raw_values, dict)) else raw_values.get(k) for k in keys}
+                tree = session.request("tree", timeout=3.0)["data"]
+                components = [str(x) for x in (tree.get("components") or []) if str(x).strip()]
+                base = f"native://127.0.0.1:{nc.NATIVE_TCP_PORT}"
+                data.update({
+                    "transport": "native_18066", "runtime_transport": "native_18066",
+                    "native_online": True, "webapi_online": False, "base": base,
+                    "project": attrs.get("组件管理器.当前工程名称"),
+                    "work_state": attrs.get("组件管理器.工作状态"),
+                    "components_count": len(components),
+                })
+            except Exception as exc:
+                self._close_native()
+                error = f"{type(exc).__name__}: {exc}"[:300]
+        http_ports = [p for p in ports if p != nc.NATIVE_TCP_PORT]
+        preferred = self._http_key[0] if self._http_key else hc.DEFAULT_PORT
+        for port in sorted(http_ports, key=lambda p: (p != preferred, p)):
+            if port:
+                try:
+                    base = hc.base_of(port)
+                    attrs_payload = dict(hc.ROUTES["get-attributes"], attrNames=[
+                        "组件管理器.当前工程名称", "组件管理器.工作状态"
+                    ])
+                    attrs_resp = self._http(port, "get-attributes", attrs_payload, timeout=0.8)
+                    names = attrs_resp.get("attrNames")
+                    vals = attrs_resp.get("attrVals")
+                    if isinstance(names, list) and isinstance(vals, list) and len(names) == len(vals):
+                        attrs = dict(zip(names, vals))
+                    elif isinstance(vals, list) and len(vals) == 2:
+                        attrs = {"组件管理器.当前工程名称": vals[0], "组件管理器.工作状态": vals[1]}
+                    else:
+                        raise RuntimeFailure("get-attributes 响应缺少 attrVals")
+                    if not attrs.get("组件管理器.当前工程名称") or attrs.get("组件管理器.工作状态") is None:
+                        raise RuntimeFailure("宿主未返回工程或工作状态")
+                    comp_resp = self._http(port, "get-components-list", hc.ROUTES["get-components-list"])
+                    comps = comp_resp.get("compNames")
+                    if not isinstance(comps, list):
+                        raise RuntimeFailure("get-components-list 响应缺少 compNames 数组")
+                    components = [str(x) for x in comps if str(x).strip()]
+                    data.update({
+                        "transport": "webapi", "runtime_transport": "http_webapi",
+                        "native_online": False, "webapi_online": True, "base": base,
+                        "project": attrs.get("组件管理器.当前工程名称"),
+                        "work_state": attrs.get("组件管理器.工作状态"),
+                        "components_count": len(components),
+                    })
+                    self._close_native()
+                    error = None
+                    break
+                except Exception as exc:
+                    self._close_http()
+                    error = f"{type(exc).__name__}: {exc}"[:300]
+        else:
+            if native_possible and nc.NATIVE_TCP_PORT in ports:
+                error = None
+                read_native()
+        self.last_components = components
+        if error:
+            data["native_probe_error"] = error
+        return data
+
+    def verify(self, project: str | None = None, *, allow_empty: bool = False) -> dict[str, Any]:
+        snapshot = self.snapshot()
+        checks: list[dict[str, Any]] = []
+
+        def add(name: str, ok: bool, detail: str, required: bool = True) -> None:
+            checks.append({"name": name, "ok": bool(ok), "required": required, "detail": detail})
+
+        running = bool(snapshot.get("running"))
+        add("process", running,
+            f"pid={','.join(str(x) for x in snapshot.get('pids') or [])}" if running else "MVPlatform.exe 未运行")
+        expected_stem = None
+        if project:
+            proj_path = self.cfg.resolve_project_file(project)
+            expected_stem = proj_path.stem.casefold()
+            add("target_project", proj_path.is_file(), str(proj_path))
+        else:
+            add("target_project", True, "未指定目标工程", required=False)
+        transport = snapshot.get("transport")
+        if running and transport:
+            host_proj = snapshot.get("project")
+            actual_stem = Path(str(host_proj or "")).stem.casefold()
+            id_ok = bool(host_proj) and (expected_stem is None or actual_stem == expected_stem)
+            add("project_identity", id_ok, f"project={host_proj!r}, state={snapshot.get('work_state')!r}")
+            add("runtime_transport", True, f"{transport} ({snapshot.get('base')})")
+            add("component_tree", bool(snapshot.get("components_count")),
+                f"count={snapshot.get('components_count')}", required=not allow_empty)
+        elif running:
+            err = snapshot.get("native_probe_error") or "未能连接运行中的宿主传输"
+            add("runtime_transport", False, str(err))
+            add("component_tree", False, "未能读取组件树", required=not allow_empty)
+        else:
+            add("runtime_transport", False, "宿主未运行")
+            add("component_tree", False, "宿主未运行", required=not allow_empty)
+        ok = all(row["ok"] for row in checks if row["required"])
+        components = list(self.last_components) if running else []
+        data = {
+            "ok": ok,
+            "target": self.target,
+            "base": snapshot.get("base"),
+            "transport": transport,
+            "project": snapshot.get("project") if running else None,
+            "state": snapshot.get("work_state") if running else None,
+            "components": components,
+            "checks": checks,
+        }
+        lines = [f"宿主验收: {'通过' if ok else '失败'}"]
+        lines.extend(f"  {'OK  ' if row['ok'] else 'FAIL'} {row['name']}: {row['detail']}" for row in checks)
+        return {
+            "ok": ok,
+            "data": data,
+            "error": None if ok else "宿主验收未通过",
+            "text": "\n".join(lines),
+        }
+
 
 def _native_host(cfg: RuntimeConfig, url: str | None = None) -> tuple[str, str]:
     from .. import native_client as nc
 
-    base = hc.discover_base(cfg.exe_path, url=url, timeout=1.2)
+    base = hc.discover_base(cfg.exe_path, url=url, timeout=1.2, cfg=cfg)
     if not nc.is_native_url(base):
-        raise RuntimeFailure("该命令需要运行中的 native 18066 宿主")
+        health = getattr(base, "evidence", {}).get("native_health") or {}
+        raise RuntimeFailure(
+            "该命令需要运行中的 native 18066 宿主" + hc.native_failure_hint(health),
+            details={"native_health": health},
+        )
     return base, nc.parse_native_host(base)
 
 
@@ -241,7 +540,7 @@ def native_open_project(
     url: str | None = None,
     timeout: float = 10.0,
 ) -> CommandResult:
-    """Open/switch a project by setting 当前工程名称 and verifying the readback."""
+    """Require both project identity and a populated tree after the switch."""
     from .. import native_client as nc
     import time as _time
 
@@ -249,25 +548,45 @@ def native_open_project(
     target = str(project).strip()
     if not target:
         raise UsageError("project 不能为空")
-    nc.set_attributes(cfg, {"组件管理器.当前工程名称": target}, host=host)
+    if not target.casefold().endswith(".xml"):
+        target += ".xml"
+    expected = {target.casefold(), Path(target).name.casefold(), Path(target).stem.casefold()}
+    health = getattr(base, "evidence", {}).get("native_health") or {}
+    version = health.get("runtime_version")
+    if version in ("2.5.2701.0", "2.5.2726.0"):
+        # This SDK can lose its TCP service during a remote project change.
+        key = "组件管理器.当前工程名称"
+        current = nc.get_attr_values(cfg, [key], host=host)["values"].get(key)
+        if str(current or "").strip().casefold() not in expected:
+            raise ConflictError(
+                f"{version} 原生热切换可能导致宿主失联，未发送写入。空闲 GUI 可使用 host open <工程> --restart；"
+                "请处置当前工程后使用 host stop 和 host start --project 冷启动目标工程",
+                details={"requested": target, "current": current, "runtime_version": version,
+                         "write_attempted": False},
+            )
+    else:
+        nc.set_attributes(cfg, {"组件管理器.当前工程名称": target}, host=host)
     deadline = _time.monotonic() + max(0.5, timeout)
     last = None
     while _time.monotonic() < deadline:
         last = nc.get_attr_values(cfg, ["组件管理器.当前工程名称"], host=host)["values"].get(
             "组件管理器.当前工程名称"
         )
-        if str(last or "").strip() in (target, Path(target).stem, Path(target).name):
-            break
+        if str(last or "").strip().casefold() in expected:
+            components = nc.get_components(cfg, host=host)
+            if components:
+                return CommandResult(
+                    data={"opened": True, "project": last, "transport": "native_18066", "base": base,
+                          "components_count": len(components)},
+                    text=f"已通过 native 打开工程: {last}",
+                )
         _time.sleep(0.15)
-    matched = str(last or "").strip() in (target, Path(target).stem, Path(target).name)
-    if not matched:
-        raise RuntimeFailure(
-            f"打开工程后读回不一致: requested={target!r}, readback={last!r}",
-            details={"transport": "native", "base": base, "requested": target, "readback": last},
-        )
-    return CommandResult(
-        data={"opened": True, "project": last, "transport": "native_18066", "base": base},
-        text=f"已通过 native 打开工程: {last}",
+    matched = str(last or "").strip().casefold() in expected
+    raise RuntimeFailure(
+        f"打开工程后组件树为空: {target}" if matched else
+        f"打开工程后读回不一致: requested={target!r}, readback={last!r}",
+        details={"transport": "native", "base": base, "requested": target, "readback": last,
+                 "components_count": 0 if matched else None}, partial=True,
     )
 
 
@@ -278,7 +597,7 @@ def native_save_project(
     url: str | None = None,
     timeout: float = 60.0,
 ) -> CommandResult:
-    """Save the running project via 保存当前工程 and verify the file on disk."""
+    """Save via 保存当前工程, then strictly validate the exported XML without rewriting it."""
     from .. import native_client as nc
 
     base, host = _native_host(cfg, url)
@@ -299,6 +618,18 @@ def native_save_project(
     if not path.is_absolute():
         # Connect-mode cwd is bin_dir; the kernel reports Windows separators.
         path = cfg.bin_dir / str(path).replace("\\", os.sep)
+    text = xs.read_text(path)
+    report = xs.validate_text(text, strict=True)
+    if not report.ok:
+        details = {**data, "path": str(path.resolve()), "verified": False,
+                   "errors": list(report.errors), "write_state": "mismatch",
+                   "scope_states": {"disk": "mismatch"}}
+        if "VerifyFileLen" not in text and text.startswith('<Component name="组件管理器"'):
+            details["repair_plan"] = {"repair_verify_len": True}
+        raise ValidationError(
+            f"原生另存文件已存在但严格校验失败：{report.errors[0]}。请停机后核对文件，勿重复保存",
+            details=details, partial=True,
+        )
     return CommandResult(
         data={**data, "path": str(path.resolve()), "transport": "native_18066", "base": base},
         text=f"已通过 native 保存工程: {path.resolve()}",
@@ -515,8 +846,14 @@ def host_open(
     submit: bool = True,
     timeout: float = 40.0,
     backend: str = "native",
+    restart: bool = False,
 ) -> CommandResult:
     from .. import win_ui
+
+    if restart:
+        if not submit or backend != "native" or target != "mvp" or timeout <= 0:
+            raise UsageError("--restart 需要本机 GUI、--backend native、正超时且不能与 --no-submit 合用")
+        return _restart_gui_project(cfg, project, timeout)
 
     data = win_ui.open_project(
         cfg, project, target=target, submit=submit, timeout=timeout, backend=backend
@@ -525,6 +862,63 @@ def host_open(
     return CommandResult(
         data=data,
         text=f"{target} open ({data.get('backend', backend)}): {data}",
+    )
+
+
+def _restart_gui_project(cfg: RuntimeConfig, project: str, timeout: float) -> CommandResult:
+    """Avoid in-process DLL unload/reload. Never force exit or discard edits."""
+    from .. import persist_store, win_ui
+
+    path = cfg.resolve_project_file(project)
+    _host_start_preflight(cfg, project)
+    if win_ui.start_host(cfg, project=project, dry_run=True)["load_method"] != "StartProject":
+        raise ConflictError("--restart 需要本机 Project 目录下的工程和 AutoRun=false 的 StartProject 配置")
+    procs = win_ui.running_processes(cfg.exe_path)
+    if len(procs) != 1 or hc._native_listener_pid(cfg.exe_path) != procs[0].pid:
+        raise ConflictError("切换需要唯一且持有 18066 的本机 MVPlatform 进程")
+    pid = procs[0].pid
+    win_ui._ensure_uipi_for_procs(cfg.exe_path, procs)
+    base, _ = _native_host(cfg, "native://127.0.0.1:18066")
+    name, state = "组件管理器.当前工程名称", "组件管理器.工作状态"
+    before = hc.get_attributes(base, [name, state])
+    current = str(before.get(name) or "").strip()
+    idle_states = ("1", "空闲状态", "idle")
+    if not current or str(before.get(state)) not in idle_states:
+        raise ConflictError("--restart 需要已加载且空闲的工程，请先核对 host native-state")
+    if Path(current).stem.casefold() == path.stem.casefold():
+        raise ConflictError("目标已是当前工程，无需切换")
+    if persist_store.plan_path(cfg, current).exists():
+        raise ConflictError("当前工程有待固化计划，请先处理后再切换")
+    windows = win_ui.top_windows(pid)
+    if any(v and cls == "#32770" for _, _, cls, v in windows):
+        raise ConflictError("宿主存在未处理的对话框，未关闭工程")
+    main = next((hwnd for hwnd, title, cls, _ in windows
+                 if cls != "#32770" and "MVPlatform" in title
+                 and win_ui._title_matches_project(title, Path(current))), None)
+    if not main or hc._native_listener_pid(cfg.exe_path) != pid:
+        raise ConflictError("主窗口与 Native 当前工程不一致，未关闭工程")
+    try:
+        win_ui.stop_host(cfg, timeout=timeout, expected_pid=pid)
+        _host_start_preflight(cfg, project)
+        data = win_ui.start_host(cfg, project=project, require_start_project=True)
+        base, _ = _native_host(cfg, "native://127.0.0.1:18066")
+        after = hc.get_attributes(base, [name, state])
+        actual = after.get(name)
+        components = hc.get_components(base)
+        if (hc._native_listener_pid(cfg.exe_path) != data["pid"] or not components
+                or str(after.get(state)) not in idle_states
+                or str(actual).casefold() != path.name.casefold()):
+            raise RuntimeFailure("重开后宿主 PID、工程名称、空闲状态或组件树校验失败")
+    except Exception as exc:
+        raise RuntimeFailure(
+            f"已请求关闭 {current}，切换至 {path.name} 未确认：{exc}",
+            partial=True, details={"previous_pid": pid, "previous_project": current, "requested": path.name,
+                                   "write_state": "unknown"},
+        ) from exc
+    return CommandResult(
+        data={**data, "opened": True, "previous_project": current, "previous_pid": pid, "transport": "native_18066",
+              "components_count": len(components), "write_state": "verified"},
+        text=f"已重启宿主并切换：{current} → {actual}",
     )
 
 
@@ -600,33 +994,68 @@ def _host_start_preflight(
     project: str,
     *,
     para_strict: bool = False,
+    strict: bool = True,
 ) -> dict[str, Any]:
-    """Run strict, resource-aware project validation before launching the host."""
+    """Validate whether the host can launch the project.
+
+    Structural XML errors and missing runtime DLL libraries block launch. Other
+    resource gaps (for example a virtual-camera image folder that is unused by
+    a real-camera project, optional config files or template companions) are
+    reported as non-blocking warnings so the host can still start and expose
+    its actual runtime behavior.
+    """
     from . import project as project_dom
 
     path = cfg.resolve_project_file(project)
-    validated = project_dom.project_validate(cfg, project, strict=True, with_resources=True)
+    validated = project_dom.project_validate(cfg, project, strict=strict, with_resources=True)
     vdata = validated.data
-    if not vdata.get("ok"):
-        errors = list(vdata.get("errors") or [])
-        missing = list(vdata.get("missing_resources") or [])
+    structure_ok = bool(vdata.get("structure_ok", vdata.get("ok")))
+    entries = list(vdata.get("resource_entries") or [])
+    blocking_missing: list[str] = []
+    resource_warnings: list[str] = []
+    for entry in entries:
+        if entry.get("status") != "required-missing":
+            continue
+        label = (
+            f"{entry.get('component')}.{entry.get('property') or ''}: "
+            f"{Path(entry.get('path')).name if entry.get('path') else entry.get('reason') or '缺失'}"
+        )
+        if entry.get("kind") == "library":
+            blocking_missing.append(label)
+        else:
+            resource_warnings.append(label)
+    companion = vdata.get("companion") or {}
+    for item in companion.get("missing") or []:
+        text = str(item)
+        if text not in resource_warnings:
+            resource_warnings.append(text)
+    structure_errors = [
+        str(e) for e in (vdata.get("errors") or [])
+        if not str(e).startswith("缺少必需工程资源")
+    ] if not structure_ok else []
+    warnings = list(vdata.get("warnings") or [])
+    for item in resource_warnings:
+        msg = f"非阻塞资源缺失（不阻止启动）: {item}"
+        if msg not in warnings:
+            warnings.append(msg)
+    if structure_errors or blocking_missing:
+        errors = list(structure_errors)
         raise ValidationError(
             f"工程预检失败，拒绝启动宿主: {path.name} "
-            f"(errors={len(errors)}, missing_resources={len(missing)})",
+            f"(errors={len(errors)}, missing_resources={len(blocking_missing)})",
             details={
                 "stage": "preflight",
                 "project": str(path),
-                "strict": True,
+                "strict": strict,
                 "with_resources": True,
                 "errors": errors,
-                "missing_resources": missing,
-                "warnings": list(vdata.get("warnings") or []),
-                "companion": vdata.get("companion"),
+                "missing_resources": blocking_missing,
+                "warnings": warnings,
+                "resource_warnings": resource_warnings,
+                "companion": companion,
                 "readiness": vdata.get("readiness"),
             },
         )
-    companion = vdata.get("companion") or {}
-    warnings = list(vdata.get("warnings") or [])
     para = camera_para_preflight(cfg, path)
     if para_strict and para.get("warnings"):
         raise ValidationError(
@@ -635,7 +1064,7 @@ def _host_start_preflight(
             details={
                 "stage": "preflight",
                 "project": str(path),
-                "strict": True,
+                "strict": strict,
                 "with_resources": True,
                 "para_strict": True,
                 "para": para,
@@ -649,12 +1078,13 @@ def _host_start_preflight(
     return {
         "ok": True,
         "project": str(path),
-        "strict": True,
+        "strict": strict,
         "with_resources": True,
         "components": (vdata.get("stats") or {}).get("components"),
         "warnings_count": len(warnings),
         "warnings": warnings[:10],
         "missing_resources": [],
+        "resource_warnings": resource_warnings[:20],
         "companion_ok": bool(companion.get("ok", True)),
         "companion_warnings_count": len(companion.get("warnings") or []),
         "para": para,
@@ -1012,7 +1442,9 @@ def host_logs(
 ) -> CommandResult:
     from .. import win_ui
 
-    eff_exclude_noise = (False if include_noise else (errors_only if exclude_noise is None else exclude_noise))
+    # Routine WebApi request lines are filtered by default for both the UI
+    # log stream and error-only views; callers can opt into raw noise explicitly.
+    eff_exclude_noise = False if include_noise else (True if exclude_noise is None else exclude_noise)
     fetch_tail = max(tail, 500) if compact else tail
     kw: dict[str, Any] = {"tail": fetch_tail, "errors_only": errors_only, "day": day}
     if eff_exclude_noise:

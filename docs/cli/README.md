@@ -35,6 +35,7 @@
 | 环境基线 | `env` | 只读扫描完整 MVP 部署目录，按 project/dependencies/machine_config/evidence/unknown 生成 inventory；生成恢复计划；默认预览、`--apply` 才恢复到隔离目录并校验 SHA-256 | C2-C3 |
 | 外部变更哨兵 | `watch` | 监视工程 XML 与伴生 `.c` 的 hash/mtime；检测非 vcli 修改，保存 before/after 快照、diff 与参数级 Diff，并写入 `history` 的 `external.change` 事件；`watch run` 可由 daemon/Runner 托管 | C1-C3 |
 | 自动跟随规则 | `automation` | 声明式“命令成功后可选执行另一条命令”的用户/现场规则；`list`/`validate` 只读查看与校验，默认安全关闭，禁止 shell、自动 `--apply` 与 mutating 目标 | C1-C2 |
+| 外挂小工具 | `plugin` | drop-in 插件目录（`plugin.json` + Python/命令入口）；`list`/`show`/`validate`/`market` 只读，`run` 执行动作且 mutating 必须 `--apply`；`publish`/`install`/`update`/`uninstall` 对接 Hub 插件市场；Edge「现场小工具」与独立窗口自动渲染同一批插件 | C1-C4 |
 | 现场部署工具 | `cam`、`comm` | 网卡静态 IPv4、MVS GigE 扫描/预览/配 IP/改名、参数描述文件 Node 兼容性探测/剔除（`cam para-check`）、原生相机状态/触发快照保存恢复、串口/TCP 与原生 PCP/IO 自检 | C2-C4 |
 | 远程访问引导 | `remote` | Windows OpenSSH 检测/按需安装（默认预览、默认仅 client、`--apply` 需管理员）、管理员组策略边界与客户端打包设计 | C1-C4 |
 
@@ -49,6 +50,7 @@
 - [environment-baseline.md](environment-baseline.md)：完整 MVP 现场环境的只读 inventory、分类、隔离 restore 基线，以及 Hub 存储/清理校验建议。
 - [change-sentinel.md](change-sentinel.md)：工程 XML/伴生脚本的外部变更哨兵、before/after 快照、参数 Diff 与 `external.change` history 事件。
 - [automation.md](automation.md)：声明式自动跟随规则文件（`<state_dir>/automation/rules.json`）、匹配/插值、无 shell/无自动 apply/mutating 护栏/递归限制，以及 `automation list|validate`。
+- [plugins.md](plugins.md)：外挂小工具插件目录约定、`plugin.json` 清单、Python/命令运行时、参数 schema、返回协议与 `write_state`，以及 `plugin list|show|validate|run` 与 Edge「现场小工具」。
 - [editing.md](editing.md)：comp/tool/route 命令（含 `route trace`）。
 - [write-and-batch.md](write-and-batch.md)：`--apply`、备份、baseline、事务、`flow` 与批操作。
 - [host.md](host.md)：host 启停、原生控制、配置、日志、身份验证、`host open` 的 native/PowerShell 后端与诊断子命令。
@@ -86,6 +88,7 @@
 | [environment-baseline.md](environment-baseline.md) | `env` | `tests/test_env_snapshot.py` | 现场完整部署目录与恢复 |
 | [change-sentinel.md](change-sentinel.md) | `watch` | `tests/test_change_sentinel.py` | 宿主自动保存造成的真实外部变更 |
 | [automation.md](automation.md) | `automation` | `tests/test_automation_rules.py` | daemon 托管下的真实规则触发 |
+| [plugins.md](plugins.md) | `plugin` | `tests/test_plugin_system.py` | 管理员提权下的真实防火墙规则/串口硬件/串口占用现场验证 |
 | [editing.md](editing.md) | `comp`、`tool`、`route` | `tests/test_cli_contracts.py`、`tests/test_topology_trace.py` | 真实工程复杂连线与多路槽位 |
 | [write-and-batch.md](write-and-batch.md) | `project`、`flow` | `tests/test_flow_domain.py`、`tests/test_flow_compensation.py`、`tests/test_cli_contracts.py` | 真实宿主持有下的 `--apply` 全链路 |
 | [host.md](host.md) | `host` | `tests/test_host_login_and_start.py`、`tests/test_host_native.py`、`tests/test_session_and_host_diag.py` | 真实 MVPlatform 进程与登录对话框 |
@@ -100,7 +103,7 @@
 | [search-strategies.md](search-strategies.md) | `algo` | `tests/test_search_strategies.py`、`tests/test_search_space.py` | 真实算子的收敛性与搜索预算 |
 | [ops-readiness.md](ops-readiness.md) | `hub` | `tests/test_ops_fault_matrix.py` | 真机 GO/NO-GO 与证据采集 |
 | [remote.md](remote.md) | `remote` | `tests/test_ssh_bootstrap.py` | 真实管理员提权与远程会话 |
-| [packaging.md](packaging.md) | `upgrade` | `tests/test_upgrade_domain.py` | 打包后 EXE 的升级与回滚 |
+| [packaging.md](packaging.md) | `upgrade`、`edge-update` | `tests/test_upgrade_domain.py`、`tests/test_edge_update.py` | 打包后 EXE 的升级与回滚 |
 | [tune-lab-sse.md](tune-lab-sse.md) | `daemon` | `tests/test_tune_lab_sse.py` | 真机 daemon SSE 断线重连 |
 | [daemon-and-buffer.md](daemon-and-buffer.md) | `daemon`、`collect`、`buffer` | `tests/test_daemon_and_buffer.py`、`tests/test_daemon_jobs.py`、`tests/test_job_manager.py` | 真机常驻与设备采集、进程重启恢复 |
 | [field-tools.md](field-tools.md) | `cam`、`comm` | `tests/test_script_domain.py`、`tests/test_comm_native.py` | 真实 MVS GigE 相机、串口、PLC |

@@ -54,6 +54,34 @@ def _write_blank_project(cfg: RuntimeConfig, name: str) -> Path:
 
 
 class HostStartPreflightTests(unittest.TestCase):
+    def test_edge_diagnoses_canvas_errors_but_blocks_damaged_xml(self) -> None:
+        from client.bridge import _edge_preflight
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _make_env(Path(tmp))
+            path = cfg.resolve_project_file("legacy")
+            body = _BLANK_HEAD + xs._BLANK_MANAGER + (
+                '<Component name="图像检测器-1" type="2"></Component>\r\n'
+                '<Component name="颜色统计工具-1" type="2"></Component>\r\n'
+            )
+            path.write_bytes(xs.recalc_verify_len(body).encode("utf-8"))
+            diagnostic = _edge_preflight(cfg, "legacy", diagnose=True)
+            self.assertTrue(any("全局编号" in w for w in diagnostic["warnings"]))
+            self.assertFalse(diagnostic["allow_empty"])
+            self.assertTrue(_edge_preflight(cfg, "legacy", diagnose=False)["ok"])
+            with self.assertRaises(ValidationError):
+                host_dom._host_start_preflight(cfg, "legacy")
+            path.write_bytes(path.read_bytes()[:-10])
+            with self.assertRaises(ValidationError):
+                _edge_preflight(cfg, "legacy", diagnose=False)
+
+    def test_edge_empty_tree_exception_only_for_service_projects(self) -> None:
+        from client.bridge import _empty_tree_expected
+
+        service = xs._BLANK_MANAGER + '<Component name="WebApi服务-1" type="2"></Component>\r\n'
+        self.assertTrue(_empty_tree_expected(service))
+        self.assertFalse(_empty_tree_expected(service.replace("WebApi服务", "图像检测器")))
+
     def test_preflight_failure_prevents_launch_with_structured_details(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _make_env(Path(tmp))
@@ -86,6 +114,29 @@ class HostStartPreflightTests(unittest.TestCase):
             self.assertEqual(res.data["preflight"]["project"], str(project))
             self.assertEqual(res.data["preflight"]["missing_resources"], [])
             self.assertTrue(res.data["preflight"]["with_resources"])
+
+    def test_preflight_allows_missing_virtual_camera_folder_as_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _make_env(Path(tmp))
+            body = (
+                _BLANK_HEAD
+                + xs._BLANK_MANAGER
+                + '<Component name="虚拟相机设备-1" type="2">\r\n'
+                + '<图像文件夹路径 type="6"><Val>missing_board_dir</Val></图像文件夹路径>\r\n'
+                + "</Component>\r\n"
+            )
+            path = cfg.resolve_project_file("cam_missing")
+            path.write_bytes(xs.recalc_verify_len(body).encode("utf-8"))
+            with mock.patch(
+                "vision_cli.win_ui.start_host",
+                return_value={"dry_run": True, "project": str(path)},
+            ) as start:
+                res = host_dom.host_start(cfg, project="cam_missing", dry_run=True)
+            start.assert_called_once()
+            preflight = res.data["preflight"]
+            self.assertTrue(preflight["ok"])
+            self.assertEqual(preflight["missing_resources"], [])
+            self.assertTrue(any("图像文件夹路径" in item for item in preflight["warnings"]))
 
     def test_skip_preflight_launches_despite_missing_resources(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -41,7 +41,7 @@ def register_all(
     """Register every domain in its historical top-level ``--help`` order."""
     from . import discovery, editing, project, host, runtime
     from . import field, flow, experiment, misc, hub, remote, upgrade, watch, env, automation
-    from . import ui, workspace
+    from . import plugin, ui, workspace
 
     for module in (
         discovery,
@@ -59,6 +59,7 @@ def register_all(
         watch,
         env,
         automation,
+        plugin,
     ):
         module.register(subparsers, common, ctx)
     workspace.register(subparsers, common, ctx.cfg)

@@ -1,0 +1,6 @@
+{
+  "productName": "AutoVision Edge",
+  "identifier": "com.autovision.edge",
+  "app": { "windows": [] },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}

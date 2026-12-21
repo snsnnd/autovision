@@ -330,10 +330,18 @@ def doctor(cfg: RuntimeConfig, *, native_probe: bool = False) -> CommandResult:
     add("project_dir", cfg.project_dir.is_dir(), str(cfg.project_dir))
     add("com_dll_dir", cfg.com_dll_dir.is_dir(), str(cfg.com_dll_dir))
     native_bridge = nc.find_native_bridge(cfg)
-    native_18066 = nc.native_tcp_alive("127.0.0.1", nc.NATIVE_TCP_PORT, timeout=0.25)
     # Lightweight by default: file/port evidence only. Initializing MVP_BaseLib
     # is opt-in (native_health(probe=True)) so `doctor` never mutates a host.
     native_health = nc.native_health(cfg, probe=native_probe)
+    native_18066 = bool(native_health.get("tcp_open"))
+    if native_probe:
+        error = native_health.get("error") or {}
+        add("native_protocol", bool(native_health.get("native_online")),
+            f"tcp_open={native_18066}, tree_ok={native_health.get('tree_ok')}, "
+            f"error={error.get('code') or error.get('message') or 'none'}", required=False)
+        if "runtime_dll_matches" in native_health:
+            add("native_runtime_dll", native_health["runtime_dll_matches"],
+                f"{native_health['runtime_dll_path']} ({native_health.get('runtime_version')})", required=False)
     add(
         "native_bridge",
         native_bridge is not None,

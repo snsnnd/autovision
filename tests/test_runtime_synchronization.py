@@ -170,6 +170,19 @@ class CollectSynchronizationTests(unittest.TestCase):
 
 
 class SnapshotSynchronizationTests(unittest.TestCase):
+    def test_native_png_is_already_encoded(self) -> None:
+        png = rt._encode_png(64, 64, 1, bytes(4096))
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = RuntimeConfig.load(bin_dir=tmp, project_dir=tmp, state_dir=tmp)
+            out = Path(tmp) / "native.png"
+            with (
+                patch.object(rt.hc, "discover_base", return_value="native://127.0.0.1:18066"),
+                patch.object(rt.hc, "get_component_info", return_value={"attributes": [{"name": "输出图像"}]}),
+                patch.object(rt.nc, "snap_component_image", return_value=(png, {"width": 64, "height": 64})),
+            ):
+                rt.snap(cfg, "检测器-1", png=True, out=str(out))
+            self.assertEqual(out.read_bytes(), png)
+
     def test_polling_window_tiers_never_claim_atomic_capture(self) -> None:
         cases = [
             (1, 2, 2, False, "capture_window_stable", None),
