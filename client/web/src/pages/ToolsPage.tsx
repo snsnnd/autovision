@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { IpcContext, ipcGet, ipcPost } from "../core/api";
 import { Badge, Button, Card, SectionTitle } from "../components/ui";
+import { PluginMarketPanel } from "../components/PluginMarketPanel";
 
 type ParamSpec = {
   type?: string;
@@ -445,6 +446,7 @@ export function ToolsPage({ context }: { context: IpcContext }) {
   const [history, setHistory] = useState<PluginRun[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [highlightedAction, setHighlightedAction] = useState("");
+  const [view, setView] = useState<"local" | "market">("local");
 
   async function loadHistory() {
     setHistoryLoading(true);
@@ -736,6 +738,35 @@ export function ToolsPage({ context }: { context: IpcContext }) {
         )}
       </Card>
 
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setView("local")}
+          className={`rounded-xl px-3 py-1.5 text-xs font-medium border ${
+            view === "local"
+              ? "bg-zinc-900 text-white border-zinc-900"
+              : "bg-white text-zinc-600 border-zinc-200 hover:bg-zinc-50"
+          }`}
+        >
+          本地插件
+        </button>
+        <button
+          type="button"
+          onClick={() => setView("market")}
+          className={`rounded-xl px-3 py-1.5 text-xs font-medium border ${
+            view === "market"
+              ? "bg-zinc-900 text-white border-zinc-900"
+              : "bg-white text-zinc-600 border-zinc-200 hover:bg-zinc-50"
+          }`}
+        >
+          Hub 插件市场
+        </button>
+      </div>
+
+      {view === "market" ? (
+        <PluginMarketPanel onInstalled={() => void load()} />
+      ) : (
+        <>
       <HistoryPanel
         runs={history}
         loading={historyLoading}
@@ -977,6 +1008,8 @@ export function ToolsPage({ context }: { context: IpcContext }) {
           </Card>
         );
       })}
+        </>
+      )}
     </div>
   );
 }

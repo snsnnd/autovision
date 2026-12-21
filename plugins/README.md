@@ -24,3 +24,9 @@ vcli plugin uninstall system-info --apply --json
 ```
 
 动作可通过 `presentation.window` 选择 `inline`（内嵌表单）、`detached`（Edge 独立窗口 `/plugin-window`）或 `external`（外部原生窗口，仅 command runtime）；`placement` 可加入 `dashboard` 总览快捷工具。
+
+## 当前内置示例插件
+
+- `system-info/`：只读系统信息 + 参数回显示例（Dashboard 快捷入口）；
+- `firewall/`：查看/快速关闭/开启/恢复 Windows 防火墙（`disable` 为高风险 `admin` 动作，关闭前自动保存快照）；
+- `quick-autostart/`：查看/添加/移除当前用户 HKCU Run 登录自启项。

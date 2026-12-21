@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "firewall",
+  "name": "快速防火墙工具",
+  "version": "1.0.0",
+  "description": "查看 Windows 防火墙状态、快速临时关闭、重新开启，以及按关闭前快照恢复。",
+  "category": "系统运维",
+  "author": "AutoVision",
+  "presentation": {"icon": "shield", "tags": ["运维", "系统", "防火墙"], "order": 20},
+  "runtime": {
+    "type": "command",
+    "command": ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "firewall.ps1"]
+  },
+  "actions": [
+    {
+      "id": "status",
+      "name": "查看防火墙状态",
+      "description": "只读查询 Domain / Private / Public 配置文件启用状态。",
+      "mutating": false,
+      "admin": false,
+      "timeout_seconds": 20,
+      "presentation": {"placement": ["tools", "dashboard"], "result_kind": "table", "order": 10, "button_label": "查看防火墙"},
+      "params": {"type": "object", "properties": {}}
+    },
+    {
+      "id": "disable",
+      "name": "快速关闭防火墙",
+      "description": "临时关闭全部防火墙配置文件；关闭前自动保存当前状态快照，之后可执行“恢复上次快照”。",
+      "mutating": true,
+      "admin": true,
+      "danger": "high",
+      "confirm": "将临时关闭 Windows 防火墙所有配置文件（Domain/Private/Public），可能影响远程连接与共享，确定继续吗？",
+      "timeout_seconds": 30,
+      "presentation": {"placement": ["tools", "dashboard"], "result_kind": "json", "order": 20, "button_label": "关闭防火墙"},
+      "params": {"type": "object", "properties": {}}
+    },
+    {
+      "id": "enable",
+      "name": "开启防火墙",
+      "description": "开启全部防火墙配置文件，并在修改前保存快照。",
+      "mutating": true,
+      "admin": true,
+      "danger": "medium",
+      "confirm": "将开启 Windows 防火墙所有配置文件，确定继续吗？",
+      "timeout_seconds": 30,
+      "presentation": {"placement": ["tools"], "result_kind": "json", "order": 30, "button_label": "开启防火墙"},
+      "params": {"type": "object", "properties": {}}
+    },
+    {
+      "id": "restore",
+      "name": "恢复上次快照",
+      "description": "按最近一次关闭/开启前保存的快照恢复各防火墙配置文件开关状态。",
+      "mutating": true,
+      "admin": true,
+      "danger": "medium",
+      "confirm": "将按本地快照恢复 Windows 防火墙配置文件状态，确定继续吗？",
+      "timeout_seconds": 30,
+      "presentation": {"placement": ["tools"], "result_kind": "json", "order": 40, "button_label": "恢复防火墙快照"},
+      "params": {"type": "object", "properties": {}}
+    }
+  ]
+}

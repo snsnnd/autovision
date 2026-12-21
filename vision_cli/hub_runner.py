@@ -862,6 +862,48 @@ def run_loop(
         relay_tunnel.stop()
 
 
+def _process_pending_plugin_install(cfg: RuntimeConfig, client: HubClient) -> bool:
+    """Claim and install one Hub-requested plugin package; never crash the loop."""
+    try:
+        request = client.claim_plugin_install_request()
+    except CliError:
+        return False
+    except Exception:
+        return False
+    if not isinstance(request, dict) or not request.get("id"):
+        return False
+    request_id = str(request.get("id") or "")
+    plugin_id = str(request.get("plugin_id") or "")
+    version = str(request.get("version") or "")
+    try:
+        import hashlib
+        from . import plugin_market, plugins as plugins_mod
+
+        package = client.download_runner_plugin_package(plugin_id, version)
+        sha256 = hashlib.sha256(package).hexdigest().lower()
+        result = plugin_market.install_package_bytes(
+            package,
+            {"id": plugin_id, "version": version, "sha256": sha256},
+            dest_root=plugins_mod.default_install_dir(cfg),
+            replace=True,
+            source={"hub_server": client.server_url, "source": "hub-runner-request"},
+        )
+        client.finish_plugin_install_request(
+            request_id,
+            ok=True,
+            installed_version=str(result.get("version") or version),
+        )
+        return True
+    except Exception as exc:
+        try:
+            client.finish_plugin_install_request(
+                request_id, ok=False, error=f"{type(exc).__name__}: {exc}"[:500]
+            )
+        except Exception:
+            pass
+        return False
+
+
 def _run_loop_body(
     cfg: RuntimeConfig,
     client: HubClient,
@@ -886,6 +928,7 @@ def _run_loop_body(
     report_interval = 60.0
     last_sync = 0.0
     last_report = 0.0
+    last_plugin_check = 0.0
     last_version: int | None = None
     server_status = "ready"
 
@@ -940,6 +983,11 @@ def _run_loop_body(
             else:
                 last_report = now
                 _emit_state(runner=runner_after)
+        if sync_supported and (last_plugin_check == 0.0 or now - last_plugin_check >= 5.0):
+            last_plugin_check = now
+            if _process_pending_plugin_install(cfg, client):
+                # Refresh the Hub plugin inventory on the next loop tick.
+                last_report = 0.0
         if server_status == "draining":
             polls += 1
             if max_jobs is not None and len(executed) >= max_jobs:

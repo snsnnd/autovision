@@ -79,6 +79,7 @@
 | P02 | Hub 插件发布默认预览、`--apply` 上传 | `plugin publish <dir>`（无/有 `--apply`），假 Hub 记录上传包 | 本地插件目录 | 预览不上传且为 `unchanged`；`--apply` 上传一次 ZIP，包 SHA-256 与本地打包一致，`write_state=verified` | 0 / 1 | 0 / ok | 预览为 `Unchanged`；仅成功回执后才声明远程 `Verified` | `tests/test_plugin_system.py::PluginSystemTests.test_market_pack_install_update_uninstall_with_fake_hub` | 通过（离线自动化） |
 | P03 | Hub 插件安装/更新原子替换与冲突预览 | `plugin install demo --apply`、同版本重复安装、不同版本无 `--replace`、`plugin update demo --apply` | 目标插件目录不存在/已有旧版本 | 预览不写；安装校验 SHA-256 后落盘；重复版本不重下；不同版本无 replace 返回冲突 `rejected`；update 原子替换并更新 `.installed.json` | 0 / 1 | 0 / ok；3 / conflict | 冲突为 `Rejected`；成功安装/更新为磁盘 `Verified` | `tests/test_plugin_system.py::PluginSystemTests.test_market_pack_install_update_uninstall_with_fake_hub` | 通过（离线自动化） |
 | P04 | 插件卸载预览与 `--apply` 删除 | `plugin uninstall demo`（无/有 `--apply`） | 已安装插件目录 | 预览保留目录且 `unchanged`；`--apply` 校验 manifest id 后删除并 `verified` | 0 / 1 | 0 / ok | 预览为 `Unchanged`；删除后独立确认目录不存在 | `tests/test_plugin_system.py::PluginSystemTests.test_market_pack_install_update_uninstall_with_fake_hub` | 通过（离线自动化） |
+| P05 | Edge 插件市场浏览/一键安装与 Runner 安装助手 | `GET /api/ipc/plugins/market`、`POST /api/ipc/plugins/market/install`、`hub_runner._process_pending_plugin_install()` | 已绑定 Hub Runner 的 Edge；Hub 安装请求 | 市场列表/安装写入共享插件目录并带 `.installed.json`；Runner 助手领取请求、下载校验并回报成功/失败 | 0 / 1 | 0 / ok | 安装失败不破坏旧版本；Runner 回报 failed+error 不崩溃循环 | `tests/test_plugin_system.py::PluginSystemTests.test_edge_market_browser_install_and_runner_install_helper` | 通过（离线自动化） |
 
 ## 未验证边界
 

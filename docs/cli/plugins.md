@@ -280,3 +280,25 @@ vcli plugin uninstall firewall --apply --json
 ## 遥测建议
 
 不做宿主强制的通用遥测。宿主保证本地执行审计（`plugin_runs`）与 Runner 插件清单上报；插件如需上报业务结果/日志/文件，由插件自己通过显式动作写入 `state_dir` 证据或作为 Hub Runner Job 的 stdout/artifacts 上传。这样避免默认收集敏感输出，同时保留可追溯性。
+
+## Edge 插件市场与远程 Runner 下发
+
+- Edge bridge 使用当前本机 Runner 绑定（`hub_server + runner_token + X-Runner-Device-Id`）访问 Hub Runner 插件接口：
+  - `GET /api/ipc/plugins/market?q=&category=&limit=&cursor=`：返回 Hub 市场分页、`hub_server` 与本地已安装版本映射；
+  - `POST /api/ipc/plugins/market/install`：按 `id + version` 下载（校验 `X-Content-Sha256`）、校验 manifest 并原子安装到 `default_install_dir(cfg)`（`<state_dir>/../plugins`），支持安装/更新；
+- Edge「现场小工具」页面提供「本地插件 / Hub 插件市场」切换，市场内可直接搜索、查看动作/权限/独立窗口标记并一键安装/更新，安装完成后本地列表与执行历史自动刷新；
+- Hub Web 管理员可在插件详情点击「下发到 Runner」，选择目标节点加入安装请求队列；
+- Hub 新增 `plugin_install_requests`（schema 21）与 Runner 接口：
+  - `GET /api/v1/runner/plugins`、`GET /api/v1/runner/plugins/{id}/versions/{version}/download`（Runner 凭据）；
+  - `POST /api/v1/runner/plugin-installs/claim`（领取待安装请求，无任务返回 204）；
+  - `POST /api/v1/runner/plugin-installs/{id}/result`（回报 `ok/error/installed_version`）；
+  - 管理员：`POST /api/v1/runners/{id}/plugins/install`、`GET /api/v1/runners/{id}/plugins/installs`；
+- Runner 轮询循环每约 5 秒领取一次待安装请求；下载成功后调用同一套 `plugin_market.install_package_bytes`（SHA-256 + manifest 校验 + 原子替换），失败回报 `failed + error` 且不影响任务轮询；下一次 Runner 上报会刷新 Hub 的已安装插件清单。
+
+当前内置示例插件：
+
+- `plugins/firewall/`：`status` 只读，`disable` 高风险（需管理员、确认、关闭前保存快照），`enable`、`restore`；
+- `plugins/quick-autostart/`：`status` 只读，`enable`（名称 + 程序/命令写入 HKCU Run 并读回），`disable`（不存在时 unchanged）；
+- `plugins/system-info/`：只读系统信息与回显示例。
+
+PowerShell 插件脚本以 UTF-8 BOM 保存，兼容 Windows PowerShell 5.1 中文输出；`status` 类只读动作已在 Windows 上实测，写系统状态的动作需管理员/现场确认后执行。

@@ -25,6 +25,7 @@ from vision_cli import daemon as daemon_mod
 from vision_cli import history_store
 from vision_cli import edge_monitor
 from vision_cli import host_client as hc
+from vision_cli import plugin_market
 from vision_cli import plugins as plugins_mod
 from vision_cli import xml_store as xs
 from vision_cli.config import RuntimeConfig
@@ -527,6 +528,16 @@ class IPCBridgeState:
                 changed = True
         if changed and self.is_initialized():
             self.save_persisted_settings()
+
+    def hub_market_client(self, cfg: RuntimeConfig, *, timeout: float = 30.0) -> HubClient:
+        server, token = self.runner_credentials(cfg)
+        if not server or not token:
+            raise RuntimeFailure(
+                "尚未绑定 Hub Runner，请先在「本机设置」完成 Hub 激活后再使用插件市场。",
+                code="HUB_NOT_CONFIGURED",
+            )
+        device_id = self._ensure_runner_device_id(cfg)
+        return HubClient(server, token=token, timeout=timeout, runner_device_id=device_id)
 
     def activate_runner(self, *, hub_server: str, activation_code: str,
                         runner_autostart: bool | None = None) -> dict[str, Any]:
@@ -1405,6 +1416,29 @@ def make_handler(state: IPCBridgeState) -> type[BaseHTTPRequestHandler]:
                     runs = plugins_mod.list_plugin_runs(cfg, limit=limit, action_id=action_filter)
                     self._send_json(200, {"ok": True, "data": {"runs": runs}})
                     return
+                if path == "/api/ipc/plugins/market":
+                    try:
+                        limit = max(1, min(200, int(qs.get("limit", ["50"])[0])))
+                    except ValueError:
+                        limit = 50
+                    client = state.hub_market_client(cfg)
+                    page = client.list_runner_plugins(
+                        query=qs.get("q", [""])[0].strip() or None,
+                        category=qs.get("category", [""])[0].strip() or None,
+                        limit=limit,
+                        cursor=qs.get("cursor", [""])[0].strip() or None,
+                    )
+                    installed = {
+                        str(item.get("id")): item
+                        for item in (plugins_mod.plugin_inventory(cfg).get("plugins") or [])
+                        if isinstance(item, dict) and item.get("id")
+                    }
+                    self._send_json(200, {"ok": True, "data": {
+                        **page,
+                        "hub_server": client.server_url,
+                        "installed": installed,
+                    }})
+                    return
 
                 # 4. Agent & Daemon Status
                 if path == "/api/ipc/agent/status":
@@ -1637,6 +1671,47 @@ def make_handler(state: IPCBridgeState) -> type[BaseHTTPRequestHandler]:
                     if isinstance(payload.get("data"), dict) and getattr(res, "text", ""):
                         payload["data"]["_summary"] = res.text
                     self._send_json(200, payload)
+                    return
+                if path == "/api/ipc/plugins/market/install":
+                    plugin_id = str(body.get("id") or body.get("plugin_id") or "").strip()
+                    requested_version = str(body.get("version") or "").strip()
+                    if not plugin_id:
+                        raise ValueError("缺少插件 id")
+                    client = state.hub_market_client(cfg, timeout=60.0)
+                    page = client.list_runner_plugins(query=plugin_id, limit=200)
+                    items = page.get("items") if isinstance(page.get("items"), list) else []
+                    item = next((row for row in items if isinstance(row, dict) and row.get("id") == plugin_id), None)
+                    if item is None:
+                        raise ValueError(f"Hub 插件市场未找到插件：{plugin_id}")
+                    version = requested_version or str(item.get("latest_version") or "")
+                    version_obj = next(
+                        (row for row in (item.get("versions") or [])
+                         if isinstance(row, dict) and str(row.get("version")) == version),
+                        None,
+                    )
+                    if version_obj is None:
+                        raise ValueError(f"未找到插件版本：{plugin_id}@{version}")
+                    if version_obj.get("status") != "active":
+                        raise ValueError(f"插件版本已禁用：{plugin_id}@{version}")
+                    sha256 = str(version_obj.get("sha256") or "")
+                    package = client.download_runner_plugin_package(
+                        plugin_id, version, expected_sha256=sha256 or None
+                    )
+                    result = plugin_market.install_package_bytes(
+                        package,
+                        {"id": plugin_id, "version": version, "sha256": sha256},
+                        dest_root=plugins_mod.default_install_dir(cfg),
+                        replace=True,
+                        source={"hub_server": client.server_url, "source": "edge-market"},
+                    )
+                    self._send_json(200, {"ok": True, "data": {
+                        **result,
+                        "plugin_id": plugin_id,
+                        "version": result.get("version") or version,
+                        "sha256": sha256,
+                        "hub_server": client.server_url,
+                        "installed_plugins": plugins_mod.plugin_inventory(cfg),
+                    }})
                     return
                 if path == "/api/ipc/diagnose/export":
                     if not state.locked_project:

@@ -166,6 +166,7 @@ ERROR_CODES: dict[str, ErrorCode] = _table((
     _c("HUB_RUNTIME_PACK_SIZE_MISMATCH", "validation", "remote", True, True, "运行时 pack 大小不一致"),
     _c("HUB_SSH_GRANT_FAILED", "runtime", "environment", False, True, "Hub SSH 授权失败"),
     _c("HUB_SSH_NOT_CONFIGURED", "usage", "environment", False, True, "Hub SSH 未配置"),
+    _c("HUB_NOT_CONFIGURED", "usage", "remote", False, True, "尚未配置 Hub 服务或 Runner 绑定"),
     _c("HUB_TOO_MANY_ARTIFACTS", "validation", "remote", False, False, "制品数量超过上限"),
     _c("HUB_UNREACHABLE", "runtime", "remote", True, True, "Hub 不可达"),
     _c("HUB_UNSAFE_ARTIFACT", "validation", "remote", False, False, "制品路径越界"),

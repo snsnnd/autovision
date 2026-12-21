@@ -1187,6 +1187,104 @@ class HubClient:
             f"{urllib.parse.quote(version, safe='')}",
         )
 
+    # ---- Runner plugin marketplace / install requests ----
+
+    def list_runner_plugins(
+        self,
+        *,
+        query: str | None = None,
+        category: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        return self.request_json(
+            "GET",
+            "/api/v1/runner/plugins",
+            query={"q": query, "category": category, "limit": limit, "cursor": cursor},
+        )
+
+    def download_runner_plugin_package(
+        self,
+        plugin_id: str,
+        version: str,
+        *,
+        expected_sha256: str | None = None,
+    ) -> bytes:
+        path = (
+            f"/api/v1/runner/plugins/{urllib.parse.quote(plugin_id, safe='')}/versions/"
+            f"{urllib.parse.quote(version, safe='')}/download"
+        )
+        _, headers, raw = self.request_raw("GET", path, headers={"Accept": "*/*"})
+        actual = hashlib.sha256(raw).hexdigest().lower()
+        header_sha = ""
+        for key, value in headers.items():
+            if str(key).lower() == "x-content-sha256":
+                header_sha = str(value).strip().lower()
+                break
+        expected = (expected_sha256 or header_sha or "").strip().lower()
+        if expected and actual != expected:
+            raise ValidationError(
+                f"插件包 SHA-256 校验失败: 预期 {expected}, 实际 {actual}",
+                code="HUB_CHECKSUM_MISMATCH",
+                source="hub",
+            )
+        return raw
+
+    def claim_plugin_install_request(self) -> dict[str, Any] | None:
+        status, _, raw = self.request_raw(
+            "POST",
+            "/api/v1/runner/plugin-installs/claim",
+            body=b"{}",
+            headers={"Content-Type": "application/json"},
+        )
+        if status == 204 or not raw:
+            return None
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise RuntimeFailure(f"解析插件安装任务失败: {exc}", code="HUB_BAD_RESPONSE", source="hub") from exc
+        return parsed if isinstance(parsed, dict) else None
+
+    def finish_plugin_install_request(
+        self,
+        request_id: str,
+        *,
+        ok: bool,
+        error: str = "",
+        installed_version: str = "",
+    ) -> dict[str, Any]:
+        return self.request_json(
+            "POST",
+            f"/api/v1/runner/plugin-installs/{urllib.parse.quote(request_id, safe='')}/result",
+            payload={"ok": bool(ok), "error": error[:500], "installed_version": installed_version[:64]},
+        )
+
+    def install_runner_plugin(
+        self,
+        runner_id: str,
+        *,
+        plugin_id: str,
+        version: str | None = None,
+    ) -> dict[str, Any]:
+        return self.request_json(
+            "POST",
+            f"/api/v1/runners/{urllib.parse.quote(runner_id, safe='')}/plugins/install",
+            payload={"plugin_id": plugin_id, **({"version": version} if version else {})},
+        )
+
+    def list_runner_plugin_installs(
+        self,
+        runner_id: str,
+        *,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        return self.request_json(
+            "GET",
+            f"/api/v1/runners/{urllib.parse.quote(runner_id, safe='')}/plugins/installs",
+            query={"limit": limit, "cursor": cursor},
+        )
+
     # ---- Runners & Jobs (Automation) ----
 
     def list_runners(self, *, max_pages: int = 20) -> list[dict[str, Any]]:

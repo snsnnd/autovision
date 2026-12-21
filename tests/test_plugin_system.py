@@ -628,5 +628,106 @@ class PluginSystemTests(unittest.TestCase):
         self.assertFalse((self.root / "evil.txt").exists())
 
 
+    def test_edge_market_browser_install_and_runner_install_helper(self) -> None:
+        import hashlib
+
+        from vision_cli import hub_client as hc
+        from vision_cli import hub_runner, plugin_market
+        from vision_cli.config import RuntimeConfig
+
+        plugin_dir = _make_demo_plugin(self.plugin_root)
+        metadata, package = plugin_market.pack_plugin_directory(plugin_dir)
+        sha = hashlib.sha256(package).hexdigest()
+        item = {
+            "id": "demo", "name": "Demo Tools", "description": "test plugin", "category": "测试",
+            "author": "tester", "latest_version": "1.2.3", "latest_sha256": sha,
+            "latest_size": len(package),
+            "manifest": plugins.read_plugin_directory(plugin_dir).to_public_dict(),
+            "versions": [{
+                "id": "11111111-1111-4111-8111-111111111111", "plugin_id": "demo",
+                "version": "1.2.3", "sha256": sha, "size": len(package),
+                "filename": "demo-1.2.3.zip", "status": "active",
+                "publisher_id": "22222222-2222-4222-8222-222222222222",
+                "published_at": "2026-12-21T00:00:00Z",
+                "manifest": plugins.read_plugin_directory(plugin_dir).to_public_dict(),
+            }],
+        }
+        page = {"items": [item], "next_cursor": None}
+        edge_state = self.root / "edge_market" / "state"
+        with patch.dict(os.environ, {
+            "VISION_STATE_DIR": str(edge_state),
+            "VISION_BIN_DIR": str(self.bin_dir),
+        }), patch.object(hc.HubClient, "list_runner_plugins", return_value=page), \
+                patch.object(hc.HubClient, "download_runner_plugin_package", return_value=package):
+            server, state, port = start_bridge_server(resolve_dist_dir(), desktop_shell=True)
+            state.hub_server_override = "http://hub.test"
+            state.runner_token_override = "hub_runner_test"
+            state.runner_device_id = "33333333-3333-4333-8333-333333333333"
+            base = f"http://127.0.0.1:{port}"
+            try:
+                with urllib.request.urlopen(base + "/api/ipc/plugins/market?q=demo", timeout=5) as response:
+                    market = json.load(response)
+                self.assertTrue(market["ok"], market)
+                self.assertEqual(market["data"]["items"][0]["id"], "demo")
+                self.assertEqual(market["data"]["hub_server"], "http://hub.test")
+                request = urllib.request.Request(
+                    base + "/api/ipc/plugins/market/install",
+                    headers={"Content-Type": "application/json"},
+                    data=json.dumps({"id": "demo", "version": "1.2.3"}).encode("utf-8"),
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    installed = json.load(response)
+                self.assertTrue(installed["ok"], installed)
+                self.assertTrue(installed["data"]["changed"])
+                installed_dir = self.root / "edge_market" / "plugins" / "demo"
+                self.assertTrue((installed_dir / "plugin.json").is_file())
+                self.assertTrue((installed_dir / ".installed.json").is_file())
+            finally:
+                server.shutdown()
+                server.server_close()
+
+        # Runner background helper claims a Hub install request, installs the
+        # package into the shared plugin directory and reports success.
+        cfg = RuntimeConfig.load(
+            bin_dir=self.bin_dir, project_dir=self.project_dir,
+            state_dir=self.root / "runner_under" / "state",
+        )
+        calls: list[dict] = []
+
+        class FakeRunnerClient:
+            server_url = "http://hub.test"
+            def claim_plugin_install_request(self):
+                return {"id": "44444444-4444-4444-8444-444444444444",
+                        "plugin_id": "demo", "version": "1.2.3"}
+            def download_runner_plugin_package(self, plugin_id, version):
+                self.assert_ok(plugin_id == "demo" and version == "1.2.3")
+                return package
+            def finish_plugin_install_request(self, request_id, **kwargs):
+                calls.append({"request_id": request_id, **kwargs})
+                return {"id": request_id, **kwargs}
+            @staticmethod
+            def assert_ok(condition):
+                if not condition:
+                    raise AssertionError("unexpected download arguments")
+
+        self.assertTrue(hub_runner._process_pending_plugin_install(cfg, FakeRunnerClient()))
+        self.assertTrue((self.root / "runner_under" / "plugins" / "demo" / "plugin.json").is_file())
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0]["ok"])
+        self.assertEqual(calls[0]["installed_version"], "1.2.3")
+
+        class FailingRunnerClient(FakeRunnerClient):
+            def claim_plugin_install_request(self):
+                return {"id": "55555555-5555-4555-8555-555555555555",
+                        "plugin_id": "demo", "version": "1.2.3"}
+            def download_runner_plugin_package(self, plugin_id, version):
+                raise RuntimeError("network broken")
+
+        self.assertFalse(hub_runner._process_pending_plugin_install(cfg, FailingRunnerClient()))
+        self.assertEqual(calls[-1]["request_id"], "55555555-5555-4555-8555-555555555555")
+        self.assertFalse(calls[-1]["ok"])
+        self.assertIn("network broken", calls[-1]["error"])
+
 if __name__ == "__main__":
     unittest.main()
